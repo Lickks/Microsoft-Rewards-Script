@@ -86,3 +86,19 @@ services:
 
         security_opt:
             - no-new-privileges:true
+
+    rewards-dashboard:
+        profiles: [dashboard]
+        build: ./rewards-dashboard
+        image: rewards-dashboard:china
+        restart: unless-stopped
+        ports:
+            - '8890:8890'
+        environment:
+            CONTROL_API_URL: '${DASHBOARD_CONTROL_API_URL:-http://microsoft-rewards-script:3010}'
+            CONTROL_API_TOKEN: '${API_TOKEN:-}'
+            TZ: '${TZ:-Asia/Shanghai}'
+        volumes:
+            - '${DASHBOARD_DATA_DIR:-./rewards-dashboard/data}:/data'
+        security_opt:
+            - no-new-privileges:true

@@ -23,3 +23,5 @@ note
 /scripts/tests
 /docs
 /.workbuddy
+/rewards-dashboard/.env
+/rewards-dashboard/data/

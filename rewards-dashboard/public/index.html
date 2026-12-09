@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="theme-color" content="#ffffff" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <link rel="manifest" href="/manifest.json" />
+        <link rel="icon" href="/icon.png" type="image/png" />
+        <link rel="apple-touch-icon" href="/icon.png" />
+        <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" />
+        <title>Microsoft Rewards 积分面板</title>
+        <link rel="stylesheet" href="/style.css" />
+    </head>
+    <body>
+        <a class="skip-link" href="#main">跳至主要内容</a>
+
+        <header class="topbar">
+            <h1>🏅 积分面板</h1>
+            <div class="topbar-right">
+                <p id="statusBadge" class="status-badge status-unknown" role="status" aria-live="polite">
+                    <span class="dot" aria-hidden="true"></span>
+                    <i class="ph ph-plugs-connected status-icon status-icon-connected" aria-hidden="true"></i>
+                    <i class="ph ph-plugs status-icon status-icon-disconnected" aria-hidden="true"></i>
+                    <span id="statusText">正在连接…</span>
+                </p>
+                <div class="controls-group">
+                    <button
+                        type="button"
+                        id="modeToggle"
+                        class="icon-btn"
+                        aria-label="切换到深色模式"
+                        title="切换到深色模式"
+                    >
+                        <i id="modeIcon" class="ph ph-moon" aria-hidden="true"></i>
+                    </button>
+                    <div class="theme-select-wrapper">
+                        <button
+                            type="button"
+                            id="themeSelect"
+                            class="theme-select"
+                            aria-haspopup="listbox"
+                            aria-controls="themeMenu"
+                            aria-expanded="false"
+                        >
+                            <span class="theme-preview" aria-hidden="true">
+                                <span class="theme-preview-dot theme-preview-accent"></span>
+                                <span class="theme-preview-dot theme-preview-positive"></span>
+                                <span class="theme-preview-dot theme-preview-negative"></span>
+                            </span>
+                            <span id="themeSelectLabel"></span>
+                            <span class="theme-select-caret" aria-hidden="true">&#9662;</span>
+                        </button>
+                        <div id="themeMenu" class="theme-menu" role="listbox" aria-label="主题" hidden></div>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <nav class="tabbar" aria-label="面板导航">
+            <div class="tabbar-inner" id="tabBar" role="tablist"></div>
+        </nav>
+
+        <!-- Run controls stay visible on every tab: stopping a bad run shouldn't
+     depend on which section you happen to be looking at. -->
+        <div class="control-strip">
+            <div class="ctl-state">
+                <label class="field field--inline multi-server-only">
+                    <span>服务器</span>
+                    <select id="serverSelect" class="input" aria-label="目标服务器"></select>
+                </label>
+                <span id="ctlPill" class="pill pill-idle">空闲</span>
+                <span id="ctlDetail" class="ctl-detail">&ndash;</span>
+            </div>
+            <div class="ctl-actions">
+                <button type="button" id="btnStart" class="btn btn-primary">开始运行</button>
+                <button type="button" id="btnStop" class="btn">停止</button>
+                <button type="button" id="btnRestart" class="btn">重启</button>
+                <div class="ctl-more">
+                    <button
+                        type="button"
+                        id="btnMore"
+                        class="btn btn-icon"
+                        aria-haspopup="true"
+                        aria-expanded="false"
+                        aria-label="更多操作"
+                        title="更多操作"
+                    >
+                        &#8942;
+                    </button>
+                    <div class="ctl-menu" id="ctlMenu" hidden>
+                        <button type="button" id="btnForceStop" class="ctl-menu-item danger">
+                            强制停止（SIGKILL）
+                        </button>
+                        <button type="button" id="btnShutdown" class="ctl-menu-item danger">关闭控制 API</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <main id="main">
+            <section id="loginCodesSection" class="login-codes-section" hidden aria-labelledby="login-codes-heading">
+                <h2 id="login-codes-heading">&#128273; 需要确认登录</h2>
+                <div id="loginCodesList" class="login-codes-list"></div>
+            </section>
+            <div id="loginCodesAnnounce" class="visually-hidden" aria-live="assertive" aria-atomic="true"></div>
+
+            <div id="tabPanels"></div>
+        </main>
+
+        <footer class="foot">
+            <div class="foot-info">
+                <span id="footerVersion"></span>
+                <span class="foot-separator">•</span>
+                <span id="footerScriptVersion"></span>
+                <span class="foot-separator">•</span>
+                <span id="footerStatus">正在连接…</span>
+            </div>
+            <span class="foot-email">
+                <span class="foot-email-label">显示或隐藏邮箱地址</span>
+                <button
+                    type="button"
+                    id="emailToggle"
+                    class="icon-btn"
+                    aria-pressed="false"
+                    aria-label="隐藏邮箱地址"
+                    title="隐藏邮箱地址"
+                >
+                    <i class="ph ph-eye" aria-hidden="true"></i>
+                </button>
+            </span>
+        </footer>
+
+        <script src="/version.js"></script>
+        <script type="module" src="/app.js"></script>
+    </body>
+</html>

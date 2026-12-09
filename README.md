@@ -258,7 +258,7 @@ docker compose restart          # 重启（不重建）
 - `GET /events` SSE 实时日志流；会话查询与删除
 - 完整文档见 [`scripts/api/README.md`](scripts/api/README.md)
 
-配套 Web 面板推荐 [Rewards Dashboard](https://github.com/mgrimace/rewards-dashboard)，可管理运行、账户、调度、日志、积分。
+本仓库包含 [简体中文积分面板](rewards-dashboard/README.md)，可管理运行、账号、定时任务、日志和积分。
 
 ---
 

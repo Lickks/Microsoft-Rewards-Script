@@ -1,0 +1,23 @@
+{
+    "name": "Microsoft Rewards 积分面板",
+    "short_name": "积分面板",
+    "description": "查看 Microsoft Rewards Script 的日志和运行进度。",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#ffffff",
+    "theme_color": "#ffffff",
+    "icons": [
+        {
+            "src": "/icon.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any maskable"
+        },
+        {
+            "src": "/icon.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any maskable"
+        }
+    ]
+}
