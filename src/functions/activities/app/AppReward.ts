@@ -69,7 +69,9 @@ export class AppReward extends BaseActivity {
                 `已收到活动响应 | offerId=${offerId} | status=${response.status}`
             )
 
-            const newBalance = Number(response?.data?.response?.balance ?? this.oldBalance)
+            const balance = response.data?.response?.balance
+            this.bot.recordPointBalance(balance)
+            const newBalance = Number(balance ?? this.oldBalance)
             this.gainedPoints = newBalance - this.oldBalance
 
             this.bot.logger.debug(

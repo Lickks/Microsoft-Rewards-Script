@@ -29,7 +29,7 @@ export default class BrowserFunc {
         this.bot = bot
     }
 
-    async getDashboardData(cookies?: Cookie[]): Promise<DashboardData> {
+    async getDashboardData(cookies?: Cookie[], requireBalance = false): Promise<DashboardData> {
         const fingerprintHeaders = { ...(this.bot.fingerprint?.headers ?? {}) }
         delete fingerprintHeaders['Cookie']
         delete fingerprintHeaders['cookie']
@@ -54,6 +54,10 @@ export default class BrowserFunc {
                     await this.applyResponseCookies(URLs.rewards.userInfoApi, response.headers['set-cookie'])
 
                     if (response.data?.dashboard) {
+                        const balance = response.data.dashboard.userStatus?.availablePoints
+                        if (requireBalance && (!Number.isSafeInteger(balance) || balance < 0))
+                            throw new Error('Dashboard response did not include a valid points balance')
+                        this.bot.recordPointBalance(balance)
                         this.logBotDetectionMetrics(response.data)
                         return response.data
                     }
@@ -79,12 +83,13 @@ export default class BrowserFunc {
             )
         }
 
-        return await this.getFlyoutDashboardData(cookies, fingerprintHeaders)
+        return await this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
     }
 
     private async getFlyoutDashboardData(
         cookies: Cookie[] | undefined,
-        fingerprintHeaders: Record<string, string>
+        fingerprintHeaders: Record<string, string>,
+        requireBalance: boolean
     ): Promise<DashboardData> {
         try {
             const response = await this.bot.http.request<RewardsFlyoutData>({
@@ -109,6 +114,12 @@ export default class BrowserFunc {
                 `使用 Bing flyout 部分仪表板 | 疑似受限=${detection.likelyLimited} | bot标记=${detection.hasBotProfileMarkers} | 活动折叠=${detection.hasCollapsedActivities}`
             )
             const mappedDashboard = mapFlyoutToDashboard(response.data)
+            const balance = [response.data.flyoutResult?.userStatus?.availablePoints, response.data.userInfo?.balance]
+                .find(value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+            if (requireBalance && balance === undefined)
+                throw new Error('Flyout response did not include a valid points balance')
+            this.bot.recordPointBalance(balance)
+            if (balance !== undefined) mappedDashboard.dashboard.userStatus.availablePoints = balance
             this.logBotDetectionMetrics(mappedDashboard)
             return mappedDashboard
         } catch (error) {
@@ -163,8 +174,9 @@ export default class BrowserFunc {
                 }
             }
 
-            const response = await this.bot.http.request(request)
-            return response.data as AppDashboardData
+            const response = await this.bot.http.request<AppDashboardData>(request)
+            this.bot.recordPointBalance(response.data?.response?.balance)
+            return response.data
         } catch (error) {
             this.bot.logger.error(
                 this.bot.isMobile,
@@ -241,6 +253,7 @@ export default class BrowserFunc {
 
             const response = await this.bot.http.request<AppUserData>(request)
             const userData: AppUserData = response.data
+            this.bot.recordPointBalance(userData.response?.balance)
             const eligibleActivities = userData.response.promotions.filter(x =>
                 eligibleOffers.includes(x.attributes.offerid ?? '')
             )
@@ -277,7 +290,7 @@ export default class BrowserFunc {
 
     async getCurrentPoints(): Promise<number> {
         try {
-            const data = await this.getDashboardData()
+            const data = await this.getDashboardData(undefined, true)
 
             return data.dashboard.userStatus.availablePoints
         } catch (error) {
@@ -942,10 +955,12 @@ export default class BrowserFunc {
         })
         await this.applyResponseCookies(url, response.headers['set-cookie'])
 
+        const availablePoints = this.bot.browser.react.availablePointsFromPayload(response.data)
+        this.bot.recordPointBalance(availablePoints)
         return {
             status: response.status,
             acknowledged: this.bot.utils.serverActionAcknowledged(response.data),
-            availablePoints: this.bot.browser.react.availablePointsFromPayload(response.data)
+            availablePoints
         }
     }
 

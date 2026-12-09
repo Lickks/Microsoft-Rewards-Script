@@ -15,6 +15,7 @@ import { IpcLog, Logger, formatLocalTimestamp } from './logging/Logger'
 import Utils, { isBrowserClosedError } from './util/Utils'
 import { loadAccounts, loadConfig } from './util/Load'
 import { closeSessionStore, loadResolvedRegion, saveResolvedRegion } from './util/SessionStore'
+import { AccountPointHistory, readRunPointBalances } from './util/PointHistory'
 import { checkNodeVersion } from './util/Validator'
 import { normalizeCountry, resolveAccountLocale } from './util/Locale'
 import type { AccountLocale } from './util/Locale'
@@ -64,6 +65,7 @@ interface AccountRunResult {
 }
 
 const executionContext = new AsyncLocalStorage<ExecutionContext>()
+const pointHistoryContext = new AsyncLocalStorage<AccountPointHistory>()
 
 export function getCurrentContext(): ExecutionContext {
     const context = executionContext.getStore()
@@ -96,6 +98,10 @@ interface UserData {
 }
 
 export class MicrosoftRewardsBot {
+    recordPointBalance(points: number | null | undefined): void {
+        pointHistoryContext.getStore()?.record(points)
+    }
+
     public logger: Logger
     public config
     public utils: Utils
@@ -370,6 +376,24 @@ export class MicrosoftRewardsBot {
             )
 
             if (this.activeWorkers <= 0) {
+                if (hadWorkerFailure) {
+                    try {
+                        const reported = new Set(allAccountStats.map(stat => stat.email))
+                        const expected = new Set(this.accounts.map(account => account.email))
+                        for (const balance of readRunPointBalances(runStartTime)) {
+                            if (reported.has(balance.email) || !expected.has(balance.email)) continue
+                            allAccountStats.push({
+                                ...balance,
+                                initialPoints: balance.finalPoints - balance.collectedPoints,
+                                duration: 0,
+                                success: false,
+                                error: '工作进程退出，已保留最近确认的积分余额'
+                            })
+                        }
+                    } catch (error) {
+                        this.logger.warn('main', 'POINT-HISTORY', `读取工作进程积分记录失败 | ${String(error)}`)
+                    }
+                }
                 hadWorkerFailure ||= allAccountStats.some(stat => !stat.success)
                 const totalCollectedPoints = allAccountStats.reduce((sum, s) => sum + s.collectedPoints, 0)
                 const totalInitialPoints = allAccountStats.reduce((sum, s) => sum + s.initialPoints, 0)
@@ -519,6 +543,9 @@ export class MicrosoftRewardsBot {
 
             const accountStartTime = Date.now()
             const accountEmail = account.email
+            const pointHistory = new AccountPointHistory(accountEmail, error => {
+                this.logger.warn('main', 'POINT-HISTORY', `保存积分记录失败 | ${String(error)}`)
+            })
             this.userData.userName = this.utils.getEmailUsername(accountEmail)
             this.userData.timezoneOffset = String(new Date().getTimezoneOffset())
 
@@ -542,11 +569,13 @@ export class MicrosoftRewardsBot {
                 })
 
                 let flowError: string | undefined
-                const result: AccountRunResult | undefined = await this.Main(account).catch(error => {
-                    flowError = error instanceof Error ? error.message : String(error)
-                    void this.logger.error(true, 'FLOW', `${accountEmail} 的移动端流程失败: ${flowError}`)
-                    return undefined
-                })
+                const result: AccountRunResult | undefined = await pointHistoryContext
+                    .run(pointHistory, () => this.Main(account))
+                    .catch(error => {
+                        flowError = error instanceof Error ? error.message : String(error)
+                        void this.logger.error(true, 'FLOW', `${accountEmail} 的移动端流程失败: ${flowError}`)
+                        return undefined
+                    })
 
                 const durationSeconds = ((Date.now() - accountStartTime) / 1000).toFixed(1)
 
@@ -572,6 +601,8 @@ export class MicrosoftRewardsBot {
                             `跳过账户: ${accountEmail} | 原因=Fraud_UserWarning_BotScore_UX | 持续秒数=${durationSeconds}`
                         )
                     } else {
+                        const persistedGain = pointHistory.persistedGain
+                        const historyField = persistedGain === undefined ? '' : ` | snapshotGained=${persistedGain}`
                         accountStats.push({
                             email: accountEmail,
                             initialPoints: accountInitialPoints,
@@ -585,7 +616,7 @@ export class MicrosoftRewardsBot {
                         this.logger.info(
                             'main',
                             'ACCOUNT-END',
-                            `账户${result.error ? '存在失败活动' : '完成'}: ${accountEmail} | 获得积分=${collectedPoints} | 原余额=${accountInitialPoints} | 现余额=${accountFinalPoints} | 持续秒数=${durationSeconds}`,
+                            `账户${result.error ? '存在失败活动' : '完成'}: ${accountEmail} | 获得积分=${collectedPoints} | 原余额=${accountInitialPoints} | 现余额=${accountFinalPoints} | 持续秒数=${durationSeconds}${historyField}`,
                             result.error ? 'red' : 'green'
                         )
                     }
@@ -597,9 +628,9 @@ export class MicrosoftRewardsBot {
 
                     accountStats.push({
                         email: accountEmail,
-                        initialPoints: 0,
-                        finalPoints: 0,
-                        collectedPoints: 0,
+                        initialPoints: pointHistory.initial ?? 0,
+                        finalPoints: pointHistory.latest ?? 0,
+                        collectedPoints: (pointHistory.latest ?? 0) - (pointHistory.initial ?? 0),
                         duration: parseFloat(durationSeconds),
                         success: false,
                         error: errorDetail
@@ -615,9 +646,9 @@ export class MicrosoftRewardsBot {
 
                 accountStats.push({
                     email: accountEmail,
-                    initialPoints: 0,
-                    finalPoints: 0,
-                    collectedPoints: 0,
+                    initialPoints: pointHistory.initial ?? 0,
+                    finalPoints: pointHistory.latest ?? 0,
+                    collectedPoints: (pointHistory.latest ?? 0) - (pointHistory.initial ?? 0),
                     duration: parseFloat(durationSeconds),
                     success: false,
                     error: error instanceof Error ? error.message : String(error)
@@ -757,6 +788,7 @@ export class MicrosoftRewardsBot {
                 this.logger.info('main', 'BROWSER', `移动浏览器已启动 | ${accountEmail}`)
 
                 await this.login.login(this.mainMobilePage, account)
+                this.recordPointBalance(this.reactSnapshot?.account.availablePoints)
 
                 if (needsAppAccessToken) {
                     try {
@@ -1096,7 +1128,8 @@ export class MicrosoftRewardsBot {
                 }
 
                 const finalPoints = await this.browser.func.getCurrentPoints()
-                const collectedPoints = finalPoints - initialPoints
+                const recordedInitialPoints = pointHistoryContext.getStore()?.initial ?? initialPoints
+                const collectedPoints = finalPoints - recordedInitialPoints
 
                 this.logger.info(
                     'main',
@@ -1105,7 +1138,7 @@ export class MicrosoftRewardsBot {
                 )
 
                 return {
-                    initialPoints,
+                    initialPoints: recordedInitialPoints,
                     collectedPoints: collectedPoints || 0,
                     error: checkInError
                 }

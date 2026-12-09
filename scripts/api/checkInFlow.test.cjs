@@ -70,6 +70,7 @@ function isolateRun(t, bot, primary) {
     t.mock.method(sessionStore, 'loadResolvedRegion', () => null)
     const writes = t.mock.method(fs, 'writeFileSync', () => {})
     t.mock.method(fs, 'mkdirSync', () => {})
+    t.mock.method(bot, 'recordPointBalance', () => {})
     const exits = t.mock.method(process, 'exit', () => {})
     bot.utils = Object.assign(new Utils(), bot.utils)
     bot.accounts = [account]

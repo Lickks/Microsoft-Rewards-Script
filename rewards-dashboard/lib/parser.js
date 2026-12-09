@@ -12,6 +12,10 @@ const ACCOUNT_START_RE = /^Starting account:\s(\S+)\s\|\sgeoLocale:\s([^|]*?)\s*
 const ACCOUNT_END_RE =
     /^(?:Completed|Finished) account:\s(\S+)\s\|\spointsGained=(-?\d+(?:\.\d+)?|unknown)\s\|\spreviousBalance=(\d+(?:\.\d+)?)\s\|\scurrentBalance=(\d+(?:\.\d+)?)\s\|\sdurationSeconds=([\d.]+)(?:\s\|\sstatus=(\S+))?(?:\s\|\sreason=("(?:[^"\\]|\\.)*"|[\s\S]*?))?(?:\s\|\sactivities:\s([\s\S]*))?$/
 const ACCOUNT_ERR_RE = /^(\S+@\S+):\s([\s\S]*)$/
+const LOCAL_ACCOUNT_START_RE = /^开始处理账户: (\S+) \| geoLocale: ([^|]+?)(?: \| |$)/
+const LOCAL_ACCOUNT_END_RE = /^账户(完成|存在失败活动): (\S+) \| 获得积分=(-?\d+) \| 原余额=(\d+) \| 现余额=(\d+) \| 持续秒数=([\d.]+)(?: \| snapshotGained=(-?\d+))?$/
+const LOCAL_ACCOUNT_ERROR_RE = /^(\S+@\S+) \| 错误=([\s\S]+)$/
+const LOCAL_FLOW_FAILED_RE = /^(\S+@\S+) 的移动端流程失败: ([\s\S]*)$/
 
 // "<activity> | <state> | points earned: <n|unverified>[ | <detail>]"
 const ACTIVITY_RESULT_RE = /^(.+?)\s\|\s([^|]+?)\s\|\spoints earned:\s(-?\d+(?:\.\d+)?|unverified)(?:\s\|\s([\s\S]*))?$/
@@ -54,6 +58,8 @@ function activityStatus(state) {
 // flow failed" - all three are accepted.
 const FLOW_FAILED_RE = /^(?:Mobile|Desktop|Account) flow failed for\s(\S+@\S+):\s([\s\S]*)$/
 const RUN_START_RE = /^Starting Microsoft Rewards Script\s\|\sv([\w.\-]+)\s\|\sAccounts:\s(\d+)\s\|\sClusters:\s(\d+)$/
+const LOCAL_RUN_START_RE = /^启动微软奖励脚本 \| v(\S+) \| 账户数: (\d+) \| 集群数: (\d+)$/
+const LOCAL_RUN_END_RE = /^(全部账户完成|账户处理结束，存在失败活动) \| 处理账户数=(\d+) \| 获得积分=(-?\d+) \| 原余额=(\d+) \| 现余额=(\d+) \| 运行分钟数=([\d.]+)$/
 const RUN_END_RE =
     /^(?:Completed all accounts|Run interrupted)\s\|\saccountsProcessed=(\d+)\s\|\spointsGained=(-?\d+(?:\.\d+)?|unknown)\s\|\spreviousBalance=(\d+(?:\.\d+)?)\s\|\scurrentBalance=(\d+(?:\.\d+)?)\s\|\sruntimeMinutes=([\d.]+)(?:\s\|\sstatus=(\S+))?$/
 // src/index.ts's waitBeforeNextAccount() - with accountDelay, accounts start
@@ -138,6 +144,7 @@ const CLUSTER_WORKER_EXIT_RE =
 // unlike the separate /status exit event, it needs no timing heuristics.
 const CONTROLLER_OUTCOME_RE =
     /^Run (completed|partial|interrupted|failed|cancelled) \((?:error: ([\s\S]*)|code (-?\d+|n\/a)(?: \/ signal (\S+))?)\)\.$/
+const RAW_CONTROLLER_EXIT_RE = /^Run finished \((?:error: (.+)|code (-?\d+|n\/a)(?: \/ signal (\S+))?)\)\.$/
 
 /**
  * v5 logs the account's reason as a JSON string (reason="...", with embedded
@@ -209,7 +216,7 @@ function parseLine(rawLine) {
 
     switch (title) {
         case 'ACCOUNT-START': {
-            const am = ACCOUNT_START_RE.exec(message)
+            const am = ACCOUNT_START_RE.exec(message) || LOCAL_ACCOUNT_START_RE.exec(message)
             if (am)
                 return {
                     ...base,
@@ -223,6 +230,20 @@ function parseLine(rawLine) {
         // ACCOUNT-END, with an otherwise identical message.
         case 'ACCOUNT-SKIP':
         case 'ACCOUNT-END': {
+            const local = LOCAL_ACCOUNT_END_RE.exec(message)
+            if (local) {
+                return {
+                    ...base,
+                    kind: 'account-end',
+                    email: local[2],
+                    gained: Number(local[3]),
+                    oldPoints: Number(local[4]),
+                    newPoints: Number(local[5]),
+                    durationSec: Number(local[6]),
+                    accountStatus: local[1] === '完成' ? 'completed' : 'partial',
+                    snapshotGained: local[7] === undefined ? null : Number(local[7])
+                }
+            }
             const am = ACCOUNT_END_RE.exec(message)
             if (am) {
                 return {
@@ -242,7 +263,7 @@ function parseLine(rawLine) {
             }
             // v4: "Skipped account: <email> | reason=Fraud_UserWarning_BotScore_UX | ..."
             // (its Control API never parses this line, so the dashboard keeps it).
-            const sk = /^Skipped account: (\S+) \| reason=(\S+)/.exec(message)
+            const sk = /^(?:Skipped account:|跳过账户:) (\S+) \| (?:reason|原因)=(\S+)/.exec(message)
             if (sk) return { ...base, kind: 'account-skip-v4', email: sk[1].trim().toLowerCase(), reason: sk[2] }
             break
         }
@@ -263,12 +284,12 @@ function parseLine(rawLine) {
             }
         }
         case 'ACCOUNT-ERROR': {
-            const am = ACCOUNT_ERR_RE.exec(message)
+            const am = ACCOUNT_ERR_RE.exec(message) || LOCAL_ACCOUNT_ERROR_RE.exec(message)
             if (am) return { ...base, kind: 'account-error', email: am[1], error: am[2] }
             return { ...base, kind: 'account-error', email: null, error: message }
         }
         case 'RUN-START': {
-            const am = RUN_START_RE.exec(message)
+            const am = RUN_START_RE.exec(message) || LOCAL_RUN_START_RE.exec(message)
             if (am) {
                 return {
                     ...base,
@@ -281,6 +302,19 @@ function parseLine(rawLine) {
             break
         }
         case 'RUN-END': {
+            const local = LOCAL_RUN_END_RE.exec(message)
+            if (local) {
+                return {
+                    ...base,
+                    kind: 'run-end',
+                    accountsProcessed: Number(local[2]),
+                    totalGained: Number(local[3]),
+                    oldTotal: Number(local[4]),
+                    newTotal: Number(local[5]),
+                    runtimeMin: Number(local[6]),
+                    terminalStatus: local[1] === '全部账户完成' ? 'completed' : 'partial'
+                }
+            }
             const am = RUN_END_RE.exec(message)
             if (am) {
                 return {
@@ -335,7 +369,7 @@ function parseLine(rawLine) {
             // account-resolution logic off `kind`, so the original FLOW title is
             // left intact.
             if (level.toLowerCase() === 'error') {
-                const fm = FLOW_FAILED_RE.exec(message)
+                const fm = FLOW_FAILED_RE.exec(message) || LOCAL_FLOW_FAILED_RE.exec(message)
                 if (fm) {
                     return {
                         ...base,
@@ -454,6 +488,23 @@ function wrapperSkippedEvent(dockerTs, clean) {
 }
 
 function parseWrapperLine(dockerTs, clean) {
+    const exit = RAW_CONTROLLER_EXIT_RE.exec(clean)
+    if (exit) {
+        const code = exit[2] != null && exit[2] !== 'n/a' ? Number(exit[2]) : null
+        return {
+            ts: dockerTs,
+            userName: 'API',
+            level: code === 0 ? 'info' : 'error',
+            title: 'CONTROLLER',
+            kind: 'controller-outcome',
+            message: clean,
+            raw: clean,
+            error: exit[1] || null,
+            code,
+            signal: exit[3] || null
+        }
+    }
+
     if (TRIGGER_SKIPPED_RE.test(clean.trim())) {
         return wrapperSkippedEvent(dockerTs, clean)
     }

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 
 import { ProcessManager } from './processManager.js'
 import { buildExcludedAccountsEnv, buildSingleAccountEnv, loadAccounts, mergeAccountStats } from './accounts.js'
@@ -117,6 +118,27 @@ const ALLOW_SCHEDULE_WRITE = envBool('API_ALLOW_SCHEDULE_WRITE', false)
 
 const RUN_HISTORY = integerSetting('API_RUN_HISTORY', envStr('API_RUN_HISTORY'), 20)
 const DIAG_DIR = envStr('API_DIAGNOSTICS_DIR') ?? path.join(projectRoot, 'diagnostics')
+const POINT_HISTORY_FILE = path.join(projectRoot, 'config', '.points.sqlite')
+
+function readPointHistory(source, after) {
+    if (!fs.existsSync(POINT_HISTORY_FILE)) return { source: null, records: [] }
+
+    const db = new DatabaseSync(POINT_HISTORY_FILE, { readOnly: true })
+    try {
+        db.exec('PRAGMA busy_timeout = 5000')
+        const table = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'point_history_source'").get()
+        if (!table) return { source: null, records: [] }
+        const id = db.prepare('SELECT id FROM point_history_source').get()?.id
+        if (!id) return { source: null, records: [] }
+
+        const records = db
+            .prepare('SELECT id, email, ts, points, gained FROM point_history WHERE id > ? ORDER BY id LIMIT 501')
+            .all(source === id ? after : 0)
+        return { source: id, records: records.slice(0, 500), more: records.length > 500 }
+    } finally {
+        db.close()
+    }
+}
 
 const { command, args } = resolveRunCommand({ projectRoot })
 
@@ -343,6 +365,7 @@ const requestHandler = async (req, res) => {
                     'GET /health',
                     'GET /status',
                     'GET /points',
+                    'GET /points/history',
                     'GET /logs',
                     'GET /errors',
                     'GET /history',
@@ -385,6 +408,14 @@ const requestHandler = async (req, res) => {
         // point read live
         if (method === 'GET' && pathname === '/points') {
             return sendJson(res, 200, pm.getPoints())
+        }
+
+        if (method === 'GET' && pathname === '/points/history') {
+            const after = Number(url.searchParams.get('after') ?? 0)
+            if (!Number.isSafeInteger(after) || after < 0)
+                return sendJson(res, 400, { error: 'Invalid point history cursor.' })
+            res.setHeader('Cache-Control', 'no-store')
+            return sendJson(res, 200, readPointHistory(url.searchParams.get('source'), after))
         }
 
         // log read

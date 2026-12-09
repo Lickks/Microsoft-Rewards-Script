@@ -200,6 +200,24 @@ class Store {
                     throw new Error(`The ${table} table is not server-scoped.`)
             }
         }
+        if (!this.db.prepare('PRAGMA table_info(account_history)').all().some(column => column.name === 'source_id')) {
+            this.db.exec('ALTER TABLE account_history ADD COLUMN source_id TEXT')
+        }
+        if (!this.db.prepare('PRAGMA table_info(runs)').all().some(column => column.name === 'points_derived')) {
+            this.db.exec('ALTER TABLE runs ADD COLUMN points_derived INTEGER NOT NULL DEFAULT 0')
+        }
+        if (serverId === null) {
+            this.db.exec(`
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_history_source
+                ON account_history(source_id) WHERE source_id IS NOT NULL
+            `)
+        } else {
+            this.db.exec(`
+                DROP INDEX IF EXISTS idx_history_source;
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_server_history_source
+                ON account_history(server_id, source_id) WHERE source_id IS NOT NULL;
+            `)
+        }
         this._prepare()
         this._lastTs = this._readMeta('lastTs')
         this._lastTsDirty = false
@@ -372,8 +390,20 @@ class Store {
             insertHistory: prepare(
                 `INSERT INTO account_history (${serverColumn}email, ts, points, gained, duration_sec) VALUES (${serverValue}?, ?, ?, ?, ?)`
             ),
+            insertPointSnapshot: prepare(`
+                INSERT INTO account_history (${serverColumn}email, ts, points, gained, source_id)
+                VALUES (${serverValue}?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+            `),
+            ensurePointAccount: prepare(`
+                INSERT INTO accounts (${serverColumn}email) VALUES (${serverValue}?)
+                ON CONFLICT DO NOTHING
+            `),
+            latestPoint: prepare(`
+                SELECT ts, points, source_id AS sourceId FROM account_history
+                WHERE ${filter} AND email = ? ORDER BY ts DESC, id DESC LIMIT 1
+            `),
             historyForEmail: prepare(
-                `SELECT ts, points, gained, duration_sec as durationSec FROM account_history WHERE ${filter} AND email = ? ORDER BY ts ASC`
+                `SELECT ts, points, gained, duration_sec as durationSec FROM account_history WHERE ${filter} AND email = ? ORDER BY ts ASC, id ASC`
             ),
             deleteAccountRow: prepare(`DELETE FROM accounts WHERE ${filter} AND email = ?`),
             deleteAccountHistory: prepare(`DELETE FROM account_history WHERE ${filter} AND email = ?`),
@@ -417,9 +447,22 @@ class Store {
                 WHERE ${filter} AND ts >= ? AND kind IN ('login-number', 'login-number-resolved')
                 ORDER BY ts DESC LIMIT 1
             `),
-            sumHistorySince: prepare(`
-                SELECT COALESCE(SUM(gained), 0) as gained, COALESCE(SUM(points), 0) as points
-                FROM account_history WHERE ${filter} AND ts >= ?
+            sumRunHistory: prepare(`
+                WITH history AS (
+                    SELECT points, gained, ROW_NUMBER() OVER (PARTITION BY email ORDER BY ts DESC, id DESC) AS latest
+                    FROM account_history WHERE ${filter} AND ts BETWEEN ? AND ?
+                )
+                SELECT COALESCE(SUM(gained), 0) AS gained,
+                       COALESCE(SUM(points) FILTER (WHERE latest = 1), 0) AS points
+                FROM history
+            `),
+            derivedRunsAt: prepare(`
+                SELECT id, start_ts AS startTs, end_ts AS endTs FROM runs
+                WHERE ${filter} AND points_derived = 1 AND start_ts <= ? AND end_ts >= ?
+            `),
+            updateDerivedPoints: prepare(`
+                UPDATE runs SET points_derived = 1, total_gained = ?, old_total = ?, new_total = ?
+                WHERE ${filter} AND id = ?
             `),
 
             insertOrphanRunEnd: prepare(`
@@ -465,7 +508,7 @@ class Store {
             `),
             updateStoppedRunEnd: prepare(`
                 UPDATE runs SET end_ts = ?, accounts_processed = ?, total_gained = ?,
-                    old_total = ?, new_total = ?, runtime_min = ?
+                    old_total = ?, new_total = ?, runtime_min = ?, points_derived = 0
                 WHERE ${filter} AND id = ? AND status = 'stopped'
             `),
             orphanedRunningAccounts: prepare(
@@ -488,13 +531,13 @@ class Store {
                 SELECT email, ts, points, gained, duration_sec as durationSec
                 FROM account_history
                 WHERE ${filter}
-                ORDER BY email ASC, ts ASC
+                ORDER BY email ASC, ts ASC, id ASC
             `),
             allHistoriesSince: prepare(`
                 SELECT email, ts, points, gained, duration_sec as durationSec
                 FROM account_history
                 WHERE ${filter} AND ts >= ?
-                ORDER BY email ASC, ts ASC
+                ORDER BY email ASC, ts ASC, id ASC
             `),
 
             insertActivity: prepare(`
@@ -778,12 +821,13 @@ class Store {
                 }
                 // What remained earnable at the start of the run is stale once it ends.
                 this.stmts.setEarnable.run(null, event.email)
-                if (event.gained != null) {
+                const gained = event.gained == null ? null : event.gained - (event.snapshotGained ?? 0)
+                if (gained != null && (event.snapshotGained == null || gained !== 0)) {
                     this.stmts.insertHistory.run(
                         event.email,
                         event.ts,
                         event.newPoints,
-                        event.gained,
+                        gained,
                         event.durationSec
                     )
                 }
@@ -1215,7 +1259,7 @@ class Store {
     // exit was actually observed.
     _closeRunningRun(running, status, endTs, { code = null, signal = null, outcome = null } = {}) {
         this._pendingDelay = null
-        const totals = this.stmts.sumHistorySince.get(running.startTs)
+        const totals = this.stmts.sumRunHistory.get(running.startTs, endTs)
         const resolved = this.stmts.accountsResolvedSince.get(running.startTs)
         const gained = totals.gained || 0
         const newTotal = totals.points || 0
@@ -1235,6 +1279,7 @@ class Store {
             outcome,
             running.id
         )
+        this.stmts.updateDerivedPoints.run(gained, oldTotal, newTotal, running.id)
 
         this._finalizeOrphanAccounts(running.startTs, status, endTs)
         this._resetCompletionEvidence()
@@ -1409,8 +1454,49 @@ class Store {
         return config
     }
 
+    get pointHistoryCursor() {
+        return JSON.parse(this._readMeta('pointHistoryCursor') || 'null')
+    }
+
+    importPointHistory(source, records) {
+        if (!records.length) return false
+
+        const affectedRuns = new Map()
+        let changed = false
+        this.db.exec('BEGIN')
+        try {
+            for (const { id, email, ts, points, gained } of records) {
+                const snapshotTs = ts.replace(/Z$/, '000000000Z')
+                if (!this.stmts.insertPointSnapshot.run(email, snapshotTs, points, gained, `${source}:${id}`).changes)
+                    continue
+                this.stmts.ensurePointAccount.run(email)
+                changed = true
+                for (const run of this.stmts.derivedRunsAt.all(snapshotTs, snapshotTs)) {
+                    affectedRuns.set(run.id, run)
+                }
+            }
+            for (const run of affectedRuns.values()) {
+                const { gained, points } = this.stmts.sumRunHistory.get(run.startTs, run.endTs)
+                this.stmts.updateDerivedPoints.run(gained, points - gained, points, run.id)
+            }
+            this._writeMeta('pointHistoryCursor', JSON.stringify({ source, id: records.at(-1).id }))
+            this.db.exec('COMMIT')
+        } catch (error) {
+            this.db.exec('ROLLBACK')
+            throw error
+        }
+        return changed
+    }
+
     snapshotAccounts() {
-        return this.stmts.allAccounts.all()
+        return this.stmts.allAccounts.all().map(account => {
+            const latest = this.stmts.latestPoint.get(account.email)
+            return {
+                ...account,
+                lastPoints: latest?.sourceId ? latest.points : account.lastPoints,
+                lastPointsAt: latest?.ts ?? null
+            }
+        })
     }
 
     // email -> today's activity results (merged across the day's runs).

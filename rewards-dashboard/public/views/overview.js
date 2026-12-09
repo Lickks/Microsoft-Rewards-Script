@@ -315,7 +315,10 @@ function renderAccountRows(root) {
                             ${a.streakCounter != null ? `<span> \u00b7 🔥\u202f${U.fmtNumber(a.streakCounter)}</span>` : ''}
                         </span>
                     </div>
-                    <div class="hero-acc-sub">${sub}</div>
+                    <div class="hero-acc-sub">
+                        ${sub}
+                        ${a.lastPointsAt ? ` · <time datetime="${U.escapeAttr(a.lastPointsAt)}" title="${U.escapeAttr(U.fmtDateTime(a.lastPointsAt))}">余额更新 ${U.escapeHtml(U.fmtRelative(a.lastPointsAt))}</time>` : ''}
+                    </div>
                     ${
                         displayStatus === 'error' && a.lastError
                             ? `<div class="hero-acc-error">${U.escapeHtml(

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rewards-dashboard-pwa-zh-cn-v1'
+const CACHE_NAME = 'rewards-dashboard-pwa-zh-cn-v2'
 const ASSETS = [
     '/',
     '/index.html',

@@ -58,6 +58,7 @@ export class DailyCheckIn extends BaseActivity {
             }
 
             const payload = response.data?.response
+            this.bot.recordPointBalance(payload?.balance)
             const rawAwarded = Number(payload?.activity?.p ?? 0)
             const awarded = Number.isFinite(rawAwarded) && rawAwarded > 0 ? rawAwarded : 0
             const isDuplicate = payload?.isDuplicate === true

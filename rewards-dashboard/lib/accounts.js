@@ -82,6 +82,7 @@ function buildRow({ config, local, histories, activities }) {
         lastEndAt: local ? local.lastEndAt : null,
         lastGained: local ? local.lastGained : null,
         lastPoints: local ? local.lastPoints : null,
+        lastPointsAt: local?.lastPointsAt ?? null,
         lastDurationSec: local ? local.lastDurationSec : null,
         lastOutcome: local ? (local.lastOutcome ?? null) : null,
         // Per-activity results and tallies parsed from the bot's own log lines.

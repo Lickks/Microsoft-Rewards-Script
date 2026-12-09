@@ -11,5 +11,6 @@ note
 accounts.dev.json
 accounts.main.json
 config.json
+config/.points.sqlite*
 .playwright-chromium-installed
 rewards-dashboard/

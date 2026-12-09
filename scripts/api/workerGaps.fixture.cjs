@@ -51,6 +51,7 @@ function createActivityBot(t) {
     }
     const bot = {
         isMobile: false,
+        recordPointBalance: () => {},
         accessToken: '',
         nextActions: {},
         cookies: { desktop: [] },

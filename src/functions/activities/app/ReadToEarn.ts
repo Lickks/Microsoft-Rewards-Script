@@ -70,7 +70,9 @@ export class ReadToEarn extends BaseActivity {
                     `已收到读文赚积分响应 | article=${i + 1}/${articleCount} | status=${response?.status ?? 'unknown'}`
                 )
 
-                const newBalance = Number(response?.data?.response?.balance ?? oldBalance)
+                const balance = response.data?.response?.balance
+                this.bot.recordPointBalance(balance)
+                const newBalance = Number(balance ?? oldBalance)
                 const gainedPoints = newBalance - oldBalance
 
                 this.bot.logger.debug(

@@ -224,12 +224,21 @@ function connectStream() {
     es.addEventListener('state', e => {
         state.streamOpen = true
         const next = JSON.parse(e.data)
+        const previous = state.statuses.get(next.serverId)?.pointHistoryRevision
+        const revision = next.pointHistoryRevision
         if (next.serverId) {
             state.statuses.set(next.serverId, next)
             setCodes(next.serverId, next.codes || [])
         }
         if (!next.serverId || next.serverId === selectedServer()) applyState(next)
         else currentView()?.onState?.(next, ctx)
+        if (
+            revision &&
+            (revision.source !== previous?.source || revision.id !== previous?.id) &&
+            ['overview', 'accounts', 'runs'].includes(state.activeTab)
+        ) {
+            refreshActive(true)
+        }
     })
 
     es.addEventListener('log', e => {

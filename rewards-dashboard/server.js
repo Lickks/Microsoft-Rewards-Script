@@ -218,6 +218,7 @@ function createRuntime(server) {
             remoteScheduleSupported: backend.remoteScheduleSupported === true,
             stream: hub.stats,
             lastEventAt: store.lastTs,
+            pointHistoryRevision: store.pointHistoryCursor,
             pendingDelay: store.pendingDelay,
             pendingSleep: store.pendingSleep,
             codes: pendingLoginCodes.list()
@@ -273,6 +274,18 @@ function createRuntime(server) {
 
         hub.broadcast('state', currentState())
     })
+
+    async function syncPointHistory() {
+        let cursor = store.pointHistoryCursor
+        do {
+            const query = new URLSearchParams({ source: cursor?.source || '', after: String(cursor?.id ?? 0) })
+            const page = await client.get(`/points/history?${query}`)
+            if (stopped || !page.source || !page.records.length) return
+            store.importPointHistory(page.source, page.records)
+            cursor = { source: page.source, id: page.records.at(-1).id }
+            if (!page.more) return
+        } while (!stopped)
+    }
 
     async function pollOnce() {
         let health
@@ -340,6 +353,14 @@ function createRuntime(server) {
             backend.lastError = 'Control API requires a token. Update the connection token.'
             backend.bot = { state: health.state || 'unknown' }
             return
+        }
+
+        try {
+            await syncPointHistory()
+            if (stopped) return
+        } catch (error) {
+            if (stopped) return
+            if (error.statusCode !== 404) runtimeLog('warn', `Could not sync point history: ${error.message}`)
         }
 
         let authFailed = false

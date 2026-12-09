@@ -403,6 +403,7 @@ export class VisualSearch extends BaseActivity {
             }
 
             const res = await this.browserFlow.report(visual)
+            this.bot.recordPointBalance(res.balance)
 
             if (res.balance != null) this.bot.userData.currentPoints = res.balance
 

@@ -55,6 +55,7 @@ export class ApiSearch extends BaseActivity {
                 }
 
                 const res = await this.searchApi.report(query)
+                this.bot.recordPointBalance(res.balance)
                 performed++
 
                 if (!res.ig) {
