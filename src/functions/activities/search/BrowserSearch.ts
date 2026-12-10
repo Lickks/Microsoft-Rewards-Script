@@ -4,7 +4,7 @@ import { URLs } from '../../../constants/urls'
 import { SearchQueryQueue } from '../../SearchQueryQueue'
 import { BaseActivity } from '../BaseActivity'
 import { BonusTracker } from './BonusTracker'
-import { SearchProgress } from './SearchProgress'
+import { SearchProgress, type SearchQuotas } from './SearchProgress'
 import { getSearchTargetRatio } from '../../../util/Humanize'
 import type { SearchTracker } from '../../../interface/Search'
 import type { MissingSearchPoints } from '../../../interface/Points'
@@ -249,6 +249,7 @@ class PointsTracker implements SearchTracker {
     private readonly runOnZeroPoints: boolean
     private readonly searchProgress: SearchProgress
     private reservedPoints = 0
+    private quotas: SearchQuotas | undefined
 
     constructor(
         private bot: MicrosoftRewardsBot,
@@ -259,7 +260,9 @@ class PointsTracker implements SearchTracker {
     }
 
     async prepare(): Promise<boolean> {
-        this.missing = await this.searchProgress.getMissing(this.isMobile)
+        const counters = await this.searchProgress.getCounters()
+        this.quotas = this.searchProgress.calculateQuotas(counters)
+        this.missing = this.searchProgress.calculateMissing(counters, this.isMobile)
         this.bot.logger.info(
             this.isMobile,
             this.context,
@@ -290,9 +293,11 @@ class PointsTracker implements SearchTracker {
     }
 
     async measure(): Promise<number> {
-        const updated = await this.searchProgress.getMissing(this.isMobile)
-        const gained = Math.max(0, this.missing.totalPoints - updated.totalPoints)
-        this.missing = updated
+        const counters = await this.searchProgress.getCounters()
+        const updated = this.searchProgress.calculateQuotas(counters)
+        const gained = this.quotas ? this.searchProgress.measureGain(this.quotas, updated, this.isMobile) : 0
+        this.quotas = updated
+        this.missing = this.searchProgress.calculateMissing(counters, this.isMobile)
 
         if (gained > 0) {
             this.bot.userData.currentPoints = Number(this.bot.userData.currentPoints ?? 0) + gained

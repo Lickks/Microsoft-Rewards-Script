@@ -27,6 +27,16 @@ export class SearchProgress {
         return this.calculateMissing(await this.getCounters(), isMobile)
     }
 
+    public measureGain(previous: SearchQuotas, current: SearchQuotas, isMobile: boolean): number {
+        const categories = isMobile ? (['mobile'] as const) : (['desktop', 'edge'] as const)
+        return categories.reduce((gained, category) => {
+            const before = previous[category]
+            const after = current[category]
+            if (!before.known || !after.known || before.max !== after.max) return gained
+            return gained + Math.max(0, after.earned - before.earned)
+        }, 0)
+    }
+
     public calculateMissing(counters: Counters, isMobile: boolean): MissingSearchPoints {
         const quotas = this.calculateQuotas(counters)
         const mobilePoints = quotas.mobile.remaining

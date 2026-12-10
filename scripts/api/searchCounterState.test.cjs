@@ -179,3 +179,14 @@ test('conflicting flyout balances do not enter balance history or strict balance
     await assert.rejects(browser.getFlyoutDashboardData([], {}, true), /两个余额字段不一致/)
     assert.equal(bot.recordPointBalance.mock.callCount(), 0)
 })
+
+test('a missing or smaller search quota cannot look like newly earned points', t => {
+    const { SearchProgress } = require('../../src/functions/activities/search/SearchProgress.ts')
+    const { bot } = createBot(t)
+    const progress = new SearchProgress(bot)
+    const quota = (earned, max) =>
+        progress.calculateQuotas({ pcSearch: [{ pointProgress: earned, pointProgressMax: max }] })
+    assert.equal(progress.measureGain(quota(0, 100), quota(0, 15), false), 0)
+    assert.equal(progress.measureGain(quota(0, 15), progress.calculateQuotas({}), false), 0)
+    assert.equal(progress.measureGain(quota(0, 15), quota(3, 15), false), 3)
+})

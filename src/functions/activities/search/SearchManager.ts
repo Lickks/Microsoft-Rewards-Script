@@ -8,6 +8,7 @@ interface SearchPlan {
     doDesktop: boolean
     mobileMissing: number
     desktopMissing: number
+    desktopKnown: boolean
 }
 
 export class SearchManager {
@@ -35,7 +36,11 @@ export class SearchManager {
                 `${quotas.edge.max > 0 ? ` | Edge: ${quotas.edge.earned}/${quotas.edge.max}` : ''}`
         )
 
-        return { doMobile, doDesktop, mobileMissing, desktopMissing }
+        if (doDesktop && this.bot.isMobile) {
+            this.bot.logger.info('main', 'SEARCH-MANAGER', '桌面配额为移动会话预估，执行前按桌面会话重新读取')
+        }
+
+        return { doMobile, doDesktop, mobileMissing, desktopMissing, desktopKnown: desktopQuota.known }
     }
 
     private describeQuota(enabled: boolean, quota: SearchQuota): string {

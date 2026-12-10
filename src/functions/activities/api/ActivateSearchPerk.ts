@@ -58,16 +58,16 @@ export class ActivateSearchPerk extends BaseActivity {
             this.bot.logger.warn(
                 this.bot.isMobile,
                 'ACTIVATE-SEARCH-PERK',
-                `dashboard 上存在 ${perk.multiplier}x 搜索加成但页面快照中缺失 - 无法激活 | offerId=${perk.offerId}`
+                `此设备页面未提供 ${perk.multiplier}x 搜索加成的激活信息 | offerId=${perk.offerId}`
             )
             return
         }
 
-        if (!live.reportable) {
+        if (!live.reportable || !live.hash) {
             this.bot.logger.info(
                 this.bot.isMobile,
                 'ACTIVATE-SEARCH-PERK',
-                `${perk.multiplier}x 搜索加成已激活（或不可激活） | offerId=${perk.offerId}`,
+                `${perk.multiplier}x 搜索加成当前没有可提交的激活操作 | offerId=${perk.offerId}`,
                 'green'
             )
             return
@@ -113,7 +113,7 @@ export class ActivateSearchPerk extends BaseActivity {
                 this.bot.logger.info(
                     this.bot.isMobile,
                     'ACTIVATE-SEARCH-PERK',
-                    `已激活 ${perk.multiplier}x 搜索加成 | offerId=${perk.offerId} | 每日搜索积分上限已提升`,
+                    `微软已接收 ${perk.multiplier}x 搜索加成激活请求 | offerId=${perk.offerId} | 以执行前重新读取的配额为准`,
                     'green'
                 )
             } else {

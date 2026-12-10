@@ -433,3 +433,23 @@ test('a lower final balance is confirmed before calculating the run gain', async
     assert.equal(result.collectedPoints, 5)
     assert.equal(balances.length, 0)
 })
+
+test('a missing mobile search perk is checked again before desktop searches', async t => {
+    const { bot, events } = createFlowBot(t, 'browser')
+    bot.config.workers.doDesktopSearch = true
+    bot.searchManager.getSearchPoints = async () => ({ doMobile: false, doDesktop: false, desktopKnown: false })
+    bot.searchManager.searchDesktop = t.mock.fn(async () => {
+        events.push('desktop search')
+        return 0
+    })
+    bot.activities.doActivateSearchPerk = t.mock.fn(async () => {
+        events.push(bot.isMobile ? 'mobile perk' : 'desktop perk')
+        return !bot.isMobile
+    })
+
+    await bot.Main(account)
+    assert.deepEqual(
+        events.filter(event => typeof event === 'string' && /perk|desktop search/.test(event)),
+        ['mobile perk', 'desktop perk', 'desktop search']
+    )
+})

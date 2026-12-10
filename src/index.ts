@@ -950,6 +950,13 @@ export class MicrosoftRewardsBot {
                 let mobilePoints = 0
                 let desktopPoints = 0
                 let bonusPoints = 0
+                let searchPerkAttempted = false
+
+                const activateSearchPerk = async (): Promise<void> => {
+                    if (!this.config.workers.doActivateSearchPerk || searchPerkAttempted) return
+                    searchPerkAttempted = await this.activities.doActivateSearchPerk(data)
+                    if (searchPerkAttempted) await this.gapBetweenWorkers()
+                }
 
                 if (this.config.experimental.edgeBrowsing) {
                     edgeBrowsingTask = this.activities
@@ -973,9 +980,7 @@ export class MicrosoftRewardsBot {
                     if (this.config.workers.doPunchCards) {
                         if (await this.activities.doPunchCardsMobile(data)) await this.gapBetweenWorkers()
                     }
-                    if (this.config.workers.doActivateSearchPerk) {
-                        if (await this.activities.doActivateSearchPerk(data)) await this.gapBetweenWorkers()
-                    }
+                    await activateSearchPerk()
 
                     const plan = await this.searchManager.getSearchPoints()
                     const doMobileSearch = plan.doMobile
@@ -1023,9 +1028,7 @@ export class MicrosoftRewardsBot {
                     if (this.config.workers.doDailySet) {
                         if (await this.activities.doDailySet(data)) await this.gapBetweenWorkers()
                     }
-                    if (this.config.workers.doActivateSearchPerk) {
-                        if (await this.activities.doActivateSearchPerk(data)) await this.gapBetweenWorkers()
-                    }
+                    await activateSearchPerk()
                     if (this.config.workers.doMorePromotions) {
                         if (await this.activities.doMorePromotions(data)) await this.gapBetweenWorkers()
                     }
@@ -1044,7 +1047,9 @@ export class MicrosoftRewardsBot {
 
                     const plan = await this.searchManager.getSearchPoints()
                     const doMobileSearch = plan.doMobile
-                    const doDesktopSearch = plan.doDesktop
+                    const checkDesktopQuota =
+                        this.config.workers.doDesktopSearch && plan.desktopKnown === false && !apiSearch
+                    const doDesktopSearch = plan.doDesktop || checkDesktopQuota
 
                     const desktopBrowserNeeded =
                         (this.config.workers.doPunchCards || doVisualSearch || (doDesktopSearch && !apiSearch)) &&
@@ -1060,6 +1065,7 @@ export class MicrosoftRewardsBot {
                             desktopSession = await this.createDesktopSession(account)
                             if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                             if (doVisualSearch) await this.activities.doVisualSearch(data)
+                            if (!searchPerkAttempted) await activateSearchPerk()
                         })
 
                         const mobileWork = async (): Promise<[number, number]> => {
@@ -1095,6 +1101,7 @@ export class MicrosoftRewardsBot {
                                 if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                                 if (doVisualSearch) await this.activities.doVisualSearch(data)
                                 if (doDesktopSearch && !apiSearch) {
+                                    if (!searchPerkAttempted) await activateSearchPerk()
                                     desktopPoints = await this.searchManager.searchDesktop(account)
                                 }
                             })
