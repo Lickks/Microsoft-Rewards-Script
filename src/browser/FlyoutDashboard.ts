@@ -120,6 +120,11 @@ export function mapFlyoutToDashboard(data: RewardsFlyoutData): DashboardData {
 
     const counters = flyoutStatus.counters ?? {}
     const highValuePromotions = flyout.highValueActionPromotions ?? []
+    const morePromotions = flyout.morePromotions ?? []
+    const knownMoreOffers = new Set(morePromotions.map(promotion => promotion.offerId))
+    const browsePromotions = (flyout.exploreOnBingPromotions ?? []).filter(
+        promotion => !knownMoreOffers.has(promotion.offerId)
+    )
     const additionalPromotions = uniquePromotions([
         ...(flyout.edgeHighValueActionPromotions ?? []),
         ...(flyout.exploreOnBingPromotions ?? []),
@@ -149,8 +154,8 @@ export function mapFlyoutToDashboard(data: RewardsFlyoutData): DashboardData {
         promotionalItem: highValuePromotions[0] ?? null,
         promotionalItems: uniquePromotions([...highValuePromotions.slice(1), ...additionalPromotions]),
         dailySetPromotions: flyout.dailySetPromotions ?? {},
-        morePromotions: flyout.morePromotions ?? [],
-        morePromotionsWithoutPromotionalItems: [],
+        morePromotions,
+        morePromotionsWithoutPromotionalItems: browsePromotions,
         punchCards: [],
         componentImpressionPromotions: flyout.impressionPromotions ?? []
     } as unknown as Dashboard

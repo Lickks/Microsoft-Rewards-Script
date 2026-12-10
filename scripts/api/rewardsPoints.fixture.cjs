@@ -44,6 +44,7 @@ function createBot(t) {
         func: {
             getDashboardData: async () => dashboard,
             getAppDashboardData: async () => ({ response: { promotions: [] } }),
+            resetDashboardContext: t.mock.fn(),
             getCurrentPoints: t.mock.fn(async () => 100),
             checkpointActiveSession: async () => {},
             closeBrowser: async () => {},

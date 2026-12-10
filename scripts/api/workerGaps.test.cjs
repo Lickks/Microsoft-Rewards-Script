@@ -403,3 +403,33 @@ for (const apiSearchOnBing of [false, true]) {
         assert.equal(bot.http.request.mock.callCount(), 0)
     })
 }
+
+test('flyout browse offers reach More Promotions once and keep the main list status', async t => {
+    const { mapFlyoutToDashboard } = require('../../src/browser/FlyoutDashboard.ts')
+    const { bot } = createActivityBot(t)
+    const browse = promotion({ offerId: 'offline_exploreonbing' })
+    const alreadyCompleted = promotion({ offerId: 'completed_exploreonbing', complete: true })
+    const dashboard = mapFlyoutToDashboard({
+        userInfo: { isRewardsUser: true, profile: {}, balance: 100 },
+        flyoutResult: {
+            userStatus: { isRewardsUser: true },
+            morePromotions: [alreadyCompleted],
+            exploreOnBingPromotions: [browse, { ...alreadyCompleted, complete: false }]
+        }
+    })
+    const run = t.mock.method(PromotionActivityRunner.prototype, 'run', async () => true)
+    assert.equal(await new Activities(bot).doMorePromotions(dashboard), true)
+    assert.deepEqual(
+        run.mock.calls[0].arguments[0].map(item => item.offerId),
+        [browse.offerId]
+    )
+})
+
+test('a lower final balance is confirmed before calculating the run gain', async t => {
+    const { bot } = createFlowBot(t, 'browser')
+    const balances = [90, 105]
+    bot.browser.func.getCurrentPoints = async () => balances.shift()
+    const result = await bot.Main(account)
+    assert.equal(result.collectedPoints, 5)
+    assert.equal(balances.length, 0)
+})

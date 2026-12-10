@@ -21,7 +21,23 @@ export default class BrowserFunc {
 
     private rewardsDeploymentId = ''
 
-    private useFlyoutDashboardFallback = false
+    private flyoutFallbackPlatforms = new Set<boolean>()
+
+    private dashboardProfileId: string | undefined
+
+    resetDashboardContext(): void {
+        this.flyoutFallbackPlatforms.clear()
+        this.dashboardProfileId = undefined
+    }
+
+    private verifyDashboardProfile(data: DashboardData): void {
+        const id = data.profile?.ruid || data.dashboard.userProfile?.ruid
+        if (!id) return
+        if (this.dashboardProfileId && this.dashboardProfileId !== id) {
+            throw new Error('仪表板返回的账号标识与本轮登录账号不一致')
+        }
+        this.dashboardProfileId = id
+    }
 
     private botMetricsLoggedPlatforms = new Set<string>()
 
@@ -34,7 +50,7 @@ export default class BrowserFunc {
         delete fingerprintHeaders['Cookie']
         delete fingerprintHeaders['cookie']
 
-        if (!this.useFlyoutDashboardFallback) {
+        if (!this.flyoutFallbackPlatforms.has(this.bot.isMobile)) {
             let primaryError: unknown
 
             for (let attempt = 1; attempt <= 2; attempt++) {
@@ -54,6 +70,7 @@ export default class BrowserFunc {
                     await this.applyResponseCookies(URLs.rewards.userInfoApi, response.headers['set-cookie'])
 
                     if (response.data?.dashboard) {
+                        this.verifyDashboardProfile(response.data)
                         const balance = response.data.dashboard.userStatus?.availablePoints
                         if (requireBalance && (!Number.isSafeInteger(balance) || balance < 0))
                             throw new Error('Dashboard response did not include a valid points balance')
@@ -75,7 +92,7 @@ export default class BrowserFunc {
                 }
             }
 
-            this.useFlyoutDashboardFallback = true
+            this.flyoutFallbackPlatforms.add(this.bot.isMobile)
             this.bot.logger.warn(
                 this.bot.isMobile,
                 'GET-DASHBOARD-DATA',
@@ -114,11 +131,24 @@ export default class BrowserFunc {
                 `使用 Bing flyout 部分仪表板 | 疑似受限=${detection.likelyLimited} | bot标记=${detection.hasBotProfileMarkers} | 活动折叠=${detection.hasCollapsedActivities}`
             )
             const mappedDashboard = mapFlyoutToDashboard(response.data)
-            const balance = [response.data.flyoutResult?.userStatus?.availablePoints, response.data.userInfo?.balance]
-                .find(value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+            this.verifyDashboardProfile(mappedDashboard)
+            const balances = [
+                response.data.flyoutResult?.userStatus?.availablePoints,
+                response.data.userInfo?.balance
+            ].filter((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+            const [balance, alternate] = balances
+            const conflicting = alternate !== undefined && balance !== alternate
+            if (conflicting) {
+                this.bot.logger.warn(
+                    this.bot.isMobile,
+                    'GET-DASHBOARD-DATA',
+                    `Bing flyout 返回不同的余额 | availablePoints=${balance} | balance=${alternate}`
+                )
+                if (requireBalance) throw new Error('Bing flyout 返回的两个余额字段不一致，无法确认积分')
+            }
             if (requireBalance && balance === undefined)
                 throw new Error('Flyout response did not include a valid points balance')
-            this.bot.recordPointBalance(balance)
+            if (!conflicting) this.bot.recordPointBalance(balance)
             if (balance !== undefined) mappedDashboard.dashboard.userStatus.availablePoints = balance
             this.logBotDetectionMetrics(mappedDashboard)
             return mappedDashboard

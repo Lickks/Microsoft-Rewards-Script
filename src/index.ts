@@ -721,6 +721,7 @@ export class MicrosoftRewardsBot {
     }
 
     async Main(account: Account): Promise<AccountRunResult> {
+        this.browser.func.resetDashboardContext()
         const accountEmail = account.email
         this.logger.info('main', 'FLOW', `开始为 ${accountEmail} 创建会话`)
 
@@ -1127,7 +1128,23 @@ export class MicrosoftRewardsBot {
                     edgeBrowsingTask = null
                 }
 
-                const finalPoints = await this.browser.func.getCurrentPoints()
+                const lastActivityBalance = this.userData.currentPoints
+                let finalPoints = await this.browser.func.getCurrentPoints()
+                if (finalPoints < lastActivityBalance) {
+                    const isMobile = this.cookies.desktop.length === 0
+                    const confirmed = await executionContext.run({ isMobile, account }, () =>
+                        this.browser.func.getCurrentPoints()
+                    )
+                    this.logger.warn(
+                        'main',
+                        'FLOW',
+                        `结算余额低于活动余额 | 活动=${lastActivityBalance} | 首次结算=${finalPoints} | 复核=${confirmed}`
+                    )
+                    if (confirmed !== finalPoints && confirmed < lastActivityBalance) {
+                        throw new Error('结算余额复核不一致，无法确认本轮净增积分')
+                    }
+                    finalPoints = confirmed
+                }
                 const recordedInitialPoints = pointHistoryContext.getStore()?.initial ?? initialPoints
                 const collectedPoints = finalPoints - recordedInitialPoints
 

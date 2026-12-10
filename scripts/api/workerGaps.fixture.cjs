@@ -76,6 +76,7 @@ function createActivityBot(t) {
             func: {
                 getDashboardData: t.mock.fn(async () => dashboard),
                 getAppDashboardData: t.mock.fn(async () => ({ response: { promotions: [] } })),
+                resetDashboardContext: t.mock.fn(),
                 getCurrentPoints: t.mock.fn(async () => 100),
                 reportServerAction: t.mock.fn(async () => ({ status: 200, acknowledged: true })),
                 ensureOffer: t.mock.fn(async () => null),

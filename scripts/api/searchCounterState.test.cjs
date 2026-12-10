@@ -161,3 +161,21 @@ for (const [mobile, browser, expected] of [
         assert.deepEqual(summarizeRunState(state).accounts[0]?.earnable, expected)
     })
 }
+
+test('conflicting flyout balances do not enter balance history or strict balance reads', async t => {
+    const { bot } = createBot(t)
+    const browser = new BrowserFunc(bot)
+    bot.recordPointBalance = t.mock.fn()
+    t.mock.method(browser, 'applyResponseCookies', async () => {})
+    t.mock.method(bot.http, 'request', async () => ({
+        headers: {},
+        data: {
+            userInfo: { isRewardsUser: true, profile: { ruid: 'account' }, balance: 39778 },
+            flyoutResult: { userStatus: { isRewardsUser: true, availablePoints: 39761 } }
+        }
+    }))
+
+    await browser.getFlyoutDashboardData([], {}, false)
+    await assert.rejects(browser.getFlyoutDashboardData([], {}, true), /两个余额字段不一致/)
+    assert.equal(bot.recordPointBalance.mock.callCount(), 0)
+})
