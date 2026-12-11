@@ -23,7 +23,18 @@ const dashboardFingerprintKey = randomBytes(32)
 const dashboardFingerprint = (id: string) =>
     createHmac('sha256', dashboardFingerprintKey).update(id).digest('hex').slice(0, 16)
 
-const dashboardProfileId = (data: DashboardData) => data.profile?.ruid || data.dashboard.userProfile?.ruid
+function dashboardProfileIds(data: DashboardData) {
+    const { profile, dashboard } = data
+    return {
+        ruid: profile?.ruid || dashboard.userProfile?.ruid,
+        epuid: profile?.attributes?.epuid || dashboard.userProfile?.attributes?.epuid
+    }
+}
+
+interface ProfileIdentifier {
+    value: string
+    source: string
+}
 
 export default class BrowserFunc {
     private bot: MicrosoftRewardsBot
@@ -32,28 +43,34 @@ export default class BrowserFunc {
 
     private flyoutFallbackPlatforms = new Set<boolean>()
 
-    private dashboardProfileId: string | undefined
-    private dashboardProfileSource = ''
+    private dashboardProfile: Partial<Record<'epuid' | 'ruid', ProfileIdentifier>> = {}
 
     resetDashboardContext(): void {
         this.flyoutFallbackPlatforms.clear()
-        this.dashboardProfileId = undefined
+        this.dashboardProfile = {}
     }
 
     private verifyDashboardProfile(data: DashboardData, source: string): void {
-        const id = dashboardProfileId(data)
-        if (!id) return
-        if (this.dashboardProfileId && this.dashboardProfileId !== id) {
+        const ids = dashboardProfileIds(data)
+        if (!ids.ruid && !ids.epuid) return
+
+        const previous = this.dashboardProfile
+        const kind = ids.epuid && previous.epuid ? 'epuid' : 'ruid'
+        const expected = previous[kind]
+        const received = ids[kind]
+        const prior = expected ?? previous.epuid
+        if (prior && (!expected || !received || expected.value !== received)) {
             const detail =
-                `首次来源=${this.dashboardProfileSource} | 首次指纹=${dashboardFingerprint(this.dashboardProfileId)}` +
-                ` | 本次来源=${source} | 本次指纹=${dashboardFingerprint(id)}`
+                `首次来源=${prior.source} | 首次指纹=${dashboardFingerprint(prior.value)}` +
+                ` | 本次来源=${source} | 本次指纹=${received ? dashboardFingerprint(received) : '缺失'} | 校验字段=${kind}`
             this.bot.logger.warn(this.bot.isMobile, 'DASHBOARD-PROFILE', `响应因账号标识冲突被拒绝 | ${detail}`)
             throw new DashboardProfileMismatch(
-                `仪表板返回的账号标识与本轮登录账号不一致 | 首次来源=${this.dashboardProfileSource} | 本次来源=${source}`
+                `仪表板返回的账号标识与本轮登录账号不一致 | 首次来源=${prior.source} | 本次来源=${source}`
             )
         }
-        if (!this.dashboardProfileId) this.dashboardProfileSource = source
-        this.dashboardProfileId = id
+        if (ids.epuid && !previous.epuid) previous.epuid = { value: ids.epuid, source }
+        // Keep the latest verified ruid for a later response that omits epuid.
+        if (ids.ruid && ids.ruid !== previous.ruid?.value) previous.ruid = { value: ids.ruid, source }
     }
 
     private botMetricsLoggedPlatforms = new Set<string>()
@@ -150,7 +167,8 @@ export default class BrowserFunc {
     }
 
     private logDashboardProfileRecheck(source: string, data: DashboardData): void {
-        const id = dashboardProfileId(data)
+        const ids = dashboardProfileIds(data)
+        const id = ids.epuid || ids.ruid
         const result = id ? `标识一致 | 指纹=${dashboardFingerprint(id)}` : '响应缺少标识'
         this.bot.logger.info(this.bot.isMobile, 'DASHBOARD-PROFILE', `${source} 复核结束 | 结果=${result}`)
     }

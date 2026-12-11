@@ -214,3 +214,26 @@ test('dashboard identity diagnostics correlate mismatches without exposing raw p
     assert.deepEqual(fingerprints(messages[0]), fingerprints(messages[1]))
     assert.ok(messages.every(message => !message.includes(firstId) && !message.includes(secondId)))
 })
+
+test('stable epuid accepts ruid rotation, while conflicts and unverified legacy IDs are rejected', t => {
+    const { bot, dashboard } = createBot(t)
+    const browser = new BrowserFunc(bot)
+    const response = (ruid, epuid) => ({
+        ...dashboard,
+        profile: { ruid, attributes: { epuid } }
+    })
+    const verify = (ruid, epuid) => browser.verifyDashboardProfile(response(ruid, epuid), '移动端 flyout')
+
+    verify('before-rewards-page', 'account-a')
+    verify('after-rewards-page', 'account-a')
+    verify('after-rewards-page')
+    assert.throws(() => verify('after-rewards-page', 'account-b'), /账号标识/)
+    assert.throws(() => verify('unverified-legacy-id'), /账号标识/)
+    verify('after-rewards-page', 'account-a')
+
+    browser.resetDashboardContext()
+    verify('legacy-id')
+    assert.throws(() => verify('other-legacy-id'), /账号标识/)
+    verify('legacy-id', 'account-b')
+    verify('new-ruid', 'account-b')
+})
