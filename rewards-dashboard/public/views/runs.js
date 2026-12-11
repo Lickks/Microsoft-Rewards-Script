@@ -122,6 +122,10 @@ function exitPill(run) {
     return U.statusPill('idle')
 }
 
+function hasIncompleteActivities(account) {
+    return Boolean(account.searchError || account.incompleteOffers?.length)
+}
+
 function renderExits() {
     const exits = (runsPayload?.exits || []).filter(run => serverFilter === 'all' || run.serverId === serverFilter)
     const list = U.$('#exitList', rootEl)
@@ -142,16 +146,16 @@ function renderExits() {
             const stopped = (run.accounts || []).filter(
                 account => account.success === false && /run cancelled|stopped/i.test(account.error || '')
             ).length
-            const ok = (run.accounts || []).filter(a => a.success === true && !a.searchError).length
-            const partial = (run.accounts || []).filter(a => a.success === true && a.searchError).length
+            const ok = (run.accounts || []).filter(a => a.success === true && !hasIncompleteActivities(a)).length
+            const partial = (run.accounts || []).filter(a => a.success === true && hasIncompleteActivities(a)).length
             const isOpen = openExit === i
             const detail = isOpen
                 ? `<ul class="runacc-list">${(run.accounts || [])
                       .map(
                           a => `<li class="runacc" data-server-id="${U.escapeAttr(run.serverId || '')}">
-                            ${U.statusPill(a.success === true ? (a.searchError ? 'partial' : 'success') : /run cancelled|stopped/i.test(a.error || '') ? 'stopped' : 'error')}
+                            ${U.statusPill(a.success === true ? (hasIncompleteActivities(a) ? 'partial' : 'success') : /run cancelled|stopped/i.test(a.error || '') ? 'stopped' : 'error')}
                             <span class="runacc-email">${U.escapeHtml(a.email)}</span>
-                            <span class="runacc-detail">${U.escapeHtml([`${U.fmtSigned(a.collected)} 积分`, a.error, a.searchError].filter(Boolean).join(' · '))}</span>
+                            <span class="runacc-detail">${U.escapeHtml([`${U.fmtSigned(a.collected)} 积分`, a.error, a.searchError, a.incompleteOffers?.length ? `${a.incompleteOffers.length} 个 Bing 活动未完成` : null].filter(Boolean).join(' · '))}</span>
                           </li>`
                       )
                       .join('')}</ul>`

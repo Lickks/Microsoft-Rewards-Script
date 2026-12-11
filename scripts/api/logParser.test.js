@@ -361,3 +361,27 @@ test('marks Edge browsing partial when the local maximum ends before Microsoft r
     assert.equal(finished.reportsCompleted, 6)
     assert.equal(finished.reportsTotal, 6)
 })
+
+test('reconciles Chinese reading and search logs without counting duplicate reports', () => {
+    const state = createRunState()
+    const events = [
+        ['ACCOUNT-START', '开始处理账户: alpha@example.com | geoLocale: CN'],
+        ['READ-TO-EARN', '文章后的积分变化 | article=1/10 | pointsGained=3 | currentBalance=103', 'DEBUG'],
+        ['READ-TO-EARN', '已阅读第 1/10 篇文章 | pointsGained=3 | currentBalance=103'],
+        ['READ-TO-EARN', '读文赚积分完成 | pointsGained=3 | currentBalance=103'],
+        ['SEARCH-ON-BING-SEARCH', '已完成全部查询但活动仍未完成 | 获得积分=5 | 当前余额=108', 'WARN'],
+        ['SEARCH-ON-BING', 'SearchOnBing 失败 | offerId=test | 获得积分=5 | 当前余额=108', 'WARN'],
+        ['SEARCH-BING', '搜索会话出错 | Temporary failure in name resolution', 'ERROR'],
+        ['SEARCH-BING', '必应搜索完成 | 获得积分=6 | 当前余额=114'],
+        ['ACCOUNT-END', '账户完成: alpha@example.com | 获得积分=14 | 原余额=100 | 现余额=114 | 持续秒数=15'],
+        ['RUN-END', '全部账户完成 | 处理账户数=1 | 获得积分=14 | 原余额=100 | 现余额=114 | 运行分钟数=0.25']
+    ]
+    for (const [title, msg, level] of events) apply(state, line('alpha', title, msg, level, 'DESKTOP'))
+
+    const run = summarizeRunState(state)
+    assert.equal(run.status, 'partial')
+    assert.equal(run.collected, 14)
+    assert.deepEqual(run.accounts[0].live.bySource, { read: 3, searchOnBing: 5, search: 6 })
+    assert.equal(run.accounts[0].searchError, '桌面端搜索中断，DNS 解析失败')
+    assert.deepEqual(run.accounts[0].incompleteOffers, ['offerId=test'])
+})

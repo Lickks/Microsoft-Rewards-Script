@@ -186,6 +186,7 @@ function toHistoryRecord(entry) {
             collected: a.collectedPoints ?? a.live?.gained ?? 0,
             success: a.success,
             searchError: a.searchError,
+            incompleteOffers: a.incompleteOffers,
             error: a.error,
             streakProtection: a.streakProtection ?? null,
             edgeBrowsing: a.edgeBrowsing ?? null

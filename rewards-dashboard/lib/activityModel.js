@@ -670,8 +670,8 @@ function v4RunToEntries({ run, endedAt, runId, skips }) {
                     pointsGained: 0,
                     pointsKnown: false
                 })
-                if (status === 'completed') status = 'partial'
             }
+            if (status === 'completed' && incomplete.length) status = 'partial'
             if (a.edgeBrowsing) {
                 const item = v4EdgeItem(a.edgeBrowsing)
                 ;(item.category === 'completed'
