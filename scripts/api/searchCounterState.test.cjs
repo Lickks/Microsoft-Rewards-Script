@@ -190,3 +190,27 @@ test('a missing or smaller search quota cannot look like newly earned points', t
     assert.equal(progress.measureGain(quota(0, 15), progress.calculateQuotas({}), false), 0)
     assert.equal(progress.measureGain(quota(0, 15), quota(3, 15), false), 3)
 })
+
+test('dashboard identity diagnostics correlate mismatches without exposing raw profile IDs', t => {
+    const { bot, dashboard } = createBot(t)
+    const browser = new BrowserFunc(bot)
+    const firstId = 'first-profile-identifier'
+    const secondId = 'second-profile-identifier'
+    browser.verifyDashboardProfile({ ...dashboard, profile: { ruid: firstId } }, '移动端主接口')
+
+    for (const source of ['桌面端主接口', '桌面端 flyout']) {
+        assert.throws(
+            () => browser.verifyDashboardProfile({ ...dashboard, profile: { ruid: secondId } }, source),
+            /账号标识与本轮登录账号不一致/
+        )
+    }
+    const messages = bot.logger.warn.mock.calls.map(call => call.arguments[2])
+    assert.equal(messages.length, 2)
+    assert.match(messages[0], /首次来源=移动端主接口.*本次来源=桌面端主接口/)
+    assert.match(messages[1], /首次来源=移动端主接口.*本次来源=桌面端 flyout/)
+    const fingerprints = message => [...message.matchAll(/指纹=([a-f\d]{16})/g)].map(match => match[1])
+    assert.equal(fingerprints(messages[0]).length, 2)
+    assert.notEqual(...fingerprints(messages[0]))
+    assert.deepEqual(fingerprints(messages[0]), fingerprints(messages[1]))
+    assert.ok(messages.every(message => !message.includes(firstId) && !message.includes(secondId)))
+})

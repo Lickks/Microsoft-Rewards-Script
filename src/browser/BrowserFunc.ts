@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { SearchProgress } from '../functions/activities/search/SearchProgress'
 import { resolveCheckInState } from '../functions/activities/app/CheckInState'
 import { URLs } from '../constants/urls'
@@ -18,6 +19,12 @@ import { detectFlyoutBotWarning, mapFlyoutToDashboard, type RewardsFlyoutData } 
 
 class DashboardProfileMismatch extends Error {}
 
+const dashboardFingerprintKey = randomBytes(32)
+const dashboardFingerprint = (id: string) =>
+    createHmac('sha256', dashboardFingerprintKey).update(id).digest('hex').slice(0, 16)
+
+const dashboardProfileId = (data: DashboardData) => data.profile?.ruid || data.dashboard.userProfile?.ruid
+
 export default class BrowserFunc {
     private bot: MicrosoftRewardsBot
 
@@ -34,9 +41,13 @@ export default class BrowserFunc {
     }
 
     private verifyDashboardProfile(data: DashboardData, source: string): void {
-        const id = data.profile?.ruid || data.dashboard.userProfile?.ruid
+        const id = dashboardProfileId(data)
         if (!id) return
         if (this.dashboardProfileId && this.dashboardProfileId !== id) {
+            const detail =
+                `首次来源=${this.dashboardProfileSource} | 首次指纹=${dashboardFingerprint(this.dashboardProfileId)}` +
+                ` | 本次来源=${source} | 本次指纹=${dashboardFingerprint(id)}`
+            this.bot.logger.warn(this.bot.isMobile, 'DASHBOARD-PROFILE', `响应因账号标识冲突被拒绝 | ${detail}`)
             throw new DashboardProfileMismatch(
                 `仪表板返回的账号标识与本轮登录账号不一致 | 首次来源=${this.dashboardProfileSource} | 本次来源=${source}`
             )
@@ -81,6 +92,9 @@ export default class BrowserFunc {
                             throw new Error('Dashboard response did not include a valid points balance')
                         this.bot.recordPointBalance(balance)
                         this.logBotDetectionMetrics(response.data)
+                        if (primaryError instanceof DashboardProfileMismatch) {
+                            this.logDashboardProfileRecheck('主接口', response.data)
+                        }
                         return response.data
                     }
                     throw new Error('Dashboard data missing from API response')
@@ -109,7 +123,23 @@ export default class BrowserFunc {
             return await this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
         } catch (error) {
             if (error instanceof DashboardProfileMismatch && !cookies) {
-                if (!(await this.synchronizeActiveBrowserCookies('DASHBOARD-PROFILE-RECHECK'))) throw error
+                if (!(await this.synchronizeActiveBrowserCookies('DASHBOARD-PROFILE-RECHECK'))) {
+                    this.bot.logger.warn(
+                        this.bot.isMobile,
+                        'DASHBOARD-PROFILE',
+                        'flyout 复核未执行 | 无法刷新当前浏览器会话'
+                    )
+                    throw error
+                }
+                try {
+                    const data = await this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
+                    this.logDashboardProfileRecheck('flyout', data)
+                    return data
+                } catch (retryError) {
+                    const result = retryError instanceof DashboardProfileMismatch ? '标识仍不一致' : '请求失败'
+                    this.bot.logger.warn(this.bot.isMobile, 'DASHBOARD-PROFILE', `flyout 复核失败 | 结果=${result}`)
+                    throw retryError
+                }
             } else if (/EAI_AGAIN|Temporary failure in name resolution/i.test(this.errorMessage(error))) {
                 await new Promise(resolve => setTimeout(resolve, 1000))
             } else {
@@ -117,6 +147,12 @@ export default class BrowserFunc {
             }
             return this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
         }
+    }
+
+    private logDashboardProfileRecheck(source: string, data: DashboardData): void {
+        const id = dashboardProfileId(data)
+        const result = id ? `标识一致 | 指纹=${dashboardFingerprint(id)}` : '响应缺少标识'
+        this.bot.logger.info(this.bot.isMobile, 'DASHBOARD-PROFILE', `${source} 复核结束 | 结果=${result}`)
     }
 
     private async getFlyoutDashboardData(
