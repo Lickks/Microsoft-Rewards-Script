@@ -14,7 +14,14 @@ async function readSessionResponse<T>(page: Page, url: string): Promise<T | null
         .catch(() => null)
     if (!response) return null
     try {
-        if (!response.ok() || new URL(response.url()).origin !== new URL(url).origin) return null
+        if (!response.ok()) return null
+        const expected = new URL(url)
+        const actual = new URL(response.url())
+        const regionalFlyout =
+            url === URLs.bing.rewardsFlyoutUserInfo &&
+            actual.origin === 'https://cn.bing.com' &&
+            actual.pathname === expected.pathname
+        if (actual.origin !== expected.origin && !regionalFlyout) return null
         return (await response.json().catch(() => null)) as T | null
     } finally {
         await response.dispose()
