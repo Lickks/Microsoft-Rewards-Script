@@ -75,6 +75,7 @@ function checkVariant(status) {
     return (
         {
             success: 'ok',
+            partial: 'partial',
             stopped: 'stopped',
             error: 'error',
             running: 'running',
@@ -254,6 +255,7 @@ function renderAccountRows(root) {
         const variant = checkVariant(displayStatus)
         let badgeStatus = {
             ok: 'success',
+            partial: 'partial',
             stopped: 'stopped',
             error: 'error',
             running: 'running',
@@ -320,7 +322,7 @@ function renderAccountRows(root) {
                         ${a.lastPointsAt ? ` · <time datetime="${U.escapeAttr(a.lastPointsAt)}" title="${U.escapeAttr(U.fmtDateTime(a.lastPointsAt))}">余额更新 ${U.escapeHtml(U.fmtRelative(a.lastPointsAt))}</time>` : ''}
                     </div>
                     ${
-                        displayStatus === 'error' && a.lastError
+                        ['error', 'partial'].includes(displayStatus) && a.lastError
                             ? `<div class="hero-acc-error">${U.escapeHtml(
                                   a.lastError.length > 120 ? `${a.lastError.slice(0, 119)}…` : a.lastError
                               )}</div>`

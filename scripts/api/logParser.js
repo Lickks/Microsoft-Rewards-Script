@@ -474,6 +474,11 @@ export function applyLogToRunState(state, entry) {
                     acc.finalPoints = Number(m[4])
                     acc.durationSeconds = Number(m[5])
                     acc.success = !msg.startsWith('账户存在失败活动:')
+                    const settlementError = msg.split(' | 最终余额未确认=')[1]
+                    if (settlementError) {
+                        acc.outcome = 'partial'
+                        acc.error = '最终余额未确认：' + settlementError
+                    }
                     acc.live.gained = Number(m[2])
                     acc.live.balance = Number(m[4])
                     const at = eventTime(entry)

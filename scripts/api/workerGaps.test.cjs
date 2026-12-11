@@ -453,3 +453,47 @@ test('a missing mobile search perk is checked again before desktop searches', as
         ['mobile perk', 'desktop perk', 'desktop search']
     )
 })
+
+for (const gained of [0, 6]) {
+    test(`unconfirmed final balance preserves ${gained} points recorded before settlement`, async t => {
+        const { AccountPointHistory } = require('../../src/util/PointHistory.ts')
+        const { bot, dashboard } = createFlowBot(t, 'browser')
+        delete bot.recordPointBalance
+        bot.config.clusters = 3
+        bot.utils.getEmailUsername = email => email.split('@')[0]
+        dashboard.dashboard.userStatus.availablePoints = 374
+        t.mock.method(AccountPointHistory.prototype, 'record', function (points) {
+            this.initial ??= points
+            this.latest = points
+            this.persisted = points
+        })
+        bot.browser.func.getDashboardData = async () => {
+            bot.recordPointBalance(374)
+            return dashboard
+        }
+        bot.activities.doMorePromotions = async () => {
+            bot.recordPointBalance(374 + gained)
+            return false
+        }
+        bot.browser.func.getCurrentPoints = async () => {
+            throw new Error('账号标识不一致')
+        }
+
+        const [result] = await bot.runTasks([{ ...account, proxy: {} }], Date.now())
+        assert.equal(result.collectedPoints, gained, result.error)
+        assert.equal(result.finalPoints, 374 + gained, result.error)
+        assert.equal(result.success, false)
+        const summary = bot.logger.info.mock.calls.find(call => call.arguments[1] === 'ACCOUNT-END')
+        if (gained === 0) {
+            assert.equal(summary, undefined)
+        } else {
+            const { parseLine } = require('../../rewards-dashboard/lib/parser.js')
+            const parsed = parseLine(
+                `2026-12-11T02:55:24.000Z [12/11/2026, 10:55:24 AM] [offline] [INFO] MAIN [ACCOUNT-END] ${summary.arguments[2]}`
+            )
+            assert.equal(parsed.accountStatus, 'partial')
+            assert.equal(parsed.gained, 6)
+            assert.match(parsed.error, /最终余额未确认/)
+        }
+    })
+}

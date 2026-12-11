@@ -13,7 +13,8 @@ const ACCOUNT_END_RE =
     /^(?:Completed|Finished) account:\s(\S+)\s\|\spointsGained=(-?\d+(?:\.\d+)?|unknown)\s\|\spreviousBalance=(\d+(?:\.\d+)?)\s\|\scurrentBalance=(\d+(?:\.\d+)?)\s\|\sdurationSeconds=([\d.]+)(?:\s\|\sstatus=(\S+))?(?:\s\|\sreason=("(?:[^"\\]|\\.)*"|[\s\S]*?))?(?:\s\|\sactivities:\s([\s\S]*))?$/
 const ACCOUNT_ERR_RE = /^(\S+@\S+):\s([\s\S]*)$/
 const LOCAL_ACCOUNT_START_RE = /^开始处理账户: (\S+) \| geoLocale: ([^|]+?)(?: \| |$)/
-const LOCAL_ACCOUNT_END_RE = /^账户(完成|存在失败活动): (\S+) \| 获得积分=(-?\d+) \| 原余额=(\d+) \| 现余额=(\d+) \| 持续秒数=([\d.]+)(?: \| snapshotGained=(-?\d+))?$/
+const LOCAL_ACCOUNT_END_RE =
+    /^账户(完成|存在失败活动): (\S+) \| 获得积分=(-?\d+) \| 原余额=(\d+) \| 现余额=(\d+) \| 持续秒数=([\d.]+)(?: \| snapshotGained=(-?\d+))?(?: \| 最终余额未确认=(.+))?$/
 const LOCAL_ACCOUNT_ERROR_RE = /^(\S+@\S+) \| 错误=([\s\S]+)$/
 const LOCAL_FLOW_FAILED_RE = /^(\S+@\S+) 的移动端流程失败: ([\s\S]*)$/
 
@@ -59,7 +60,8 @@ function activityStatus(state) {
 const FLOW_FAILED_RE = /^(?:Mobile|Desktop|Account) flow failed for\s(\S+@\S+):\s([\s\S]*)$/
 const RUN_START_RE = /^Starting Microsoft Rewards Script\s\|\sv([\w.\-]+)\s\|\sAccounts:\s(\d+)\s\|\sClusters:\s(\d+)$/
 const LOCAL_RUN_START_RE = /^启动微软奖励脚本 \| v(\S+) \| 账户数: (\d+) \| 集群数: (\d+)$/
-const LOCAL_RUN_END_RE = /^(全部账户完成|账户处理结束，存在失败活动) \| 处理账户数=(\d+) \| 获得积分=(-?\d+) \| 原余额=(\d+) \| 现余额=(\d+) \| 运行分钟数=([\d.]+)$/
+const LOCAL_RUN_END_RE =
+    /^(全部账户完成|账户处理结束，存在失败活动) \| 处理账户数=(\d+) \| 获得积分=(-?\d+) \| 原余额=(\d+) \| 现余额=(\d+) \| 运行分钟数=([\d.]+)$/
 const RUN_END_RE =
     /^(?:Completed all accounts|Run interrupted)\s\|\saccountsProcessed=(\d+)\s\|\spointsGained=(-?\d+(?:\.\d+)?|unknown)\s\|\spreviousBalance=(\d+(?:\.\d+)?)\s\|\scurrentBalance=(\d+(?:\.\d+)?)\s\|\sruntimeMinutes=([\d.]+)(?:\s\|\sstatus=(\S+))?$/
 // src/index.ts's waitBeforeNextAccount() - with accountDelay, accounts start
@@ -241,6 +243,7 @@ function parseLine(rawLine) {
                     newPoints: Number(local[5]),
                     durationSec: Number(local[6]),
                     accountStatus: local[1] === '完成' ? 'completed' : 'partial',
+                    error: local[8] ? '最终余额未确认：' + local[8] : null,
                     snapshotGained: local[7] === undefined ? null : Number(local[7])
                 }
             }

@@ -185,6 +185,7 @@ function toHistoryRecord(entry) {
             email: a.email,
             collected: a.collectedPoints ?? a.live?.gained ?? 0,
             success: a.success,
+            outcome: a.outcome,
             searchError: a.searchError,
             incompleteOffers: a.incompleteOffers,
             error: a.error,

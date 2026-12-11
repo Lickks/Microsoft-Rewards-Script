@@ -364,6 +364,7 @@ export function runAccountMap(status) {
 export function accountDisplayStatus(account, runAccount, runActive = false) {
     const watchdogStall = account.status === 'error' && account.lastError === 'Run stalled before this account finished'
     if (watchdogStall && runActive && runAccount && runAccount.success == null) return 'running'
+    if (account.status === 'success' && account.lastOutcome === 'partial') return 'partial'
     return account.status
 }
 

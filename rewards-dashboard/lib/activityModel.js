@@ -627,13 +627,20 @@ function v4RunToEntries({ run, endedAt, runId, skips }) {
             const incomplete = [],
                 unavailable = []
 
-            let status = a.success === true ? 'completed' : a.success === false ? 'failed' : 'unknown'
+            let status =
+                a.outcome === 'partial'
+                    ? 'partial'
+                    : a.success === true
+                      ? 'completed'
+                      : a.success === false
+                        ? 'failed'
+                        : 'unknown'
             let error = a.error || null
             const skip = skips && skips.get(email)
             if (skip) {
                 status = 'skipped'
                 error = v4SkipError(skip.reason)
-            } else if (status === 'failed' && error) {
+            } else if ((status === 'failed' || status === 'partial') && error) {
                 incomplete.push({
                     activity: 'v4-account',
                     label: '账号运行',

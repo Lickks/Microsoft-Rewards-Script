@@ -62,6 +62,7 @@ interface AccountRunResult {
     collectedPoints: number
     skippedForBotWarning?: boolean
     error?: string
+    settlementError?: string
 }
 
 const executionContext = new AsyncLocalStorage<ExecutionContext>()
@@ -616,7 +617,7 @@ export class MicrosoftRewardsBot {
                         this.logger.info(
                             'main',
                             'ACCOUNT-END',
-                            `账户${result.error ? '存在失败活动' : '完成'}: ${accountEmail} | 获得积分=${collectedPoints} | 原余额=${accountInitialPoints} | 现余额=${accountFinalPoints} | 持续秒数=${durationSeconds}${historyField}`,
+                            `账户${result.error ? '存在失败活动' : '完成'}: ${accountEmail} | 获得积分=${collectedPoints} | 原余额=${accountInitialPoints} | 现余额=${accountFinalPoints} | 持续秒数=${durationSeconds}${historyField}${result.settlementError ? ` | 最终余额未确认=${result.settlementError}` : ''}`,
                             result.error ? 'red' : 'green'
                         )
                     }
@@ -1136,21 +1137,42 @@ export class MicrosoftRewardsBot {
                 }
 
                 const lastActivityBalance = this.userData.currentPoints
-                let finalPoints = await this.browser.func.getCurrentPoints()
-                if (finalPoints < lastActivityBalance) {
-                    const isMobile = this.cookies.desktop.length === 0
-                    const confirmed = await executionContext.run({ isMobile, account }, () =>
-                        this.browser.func.getCurrentPoints()
-                    )
-                    this.logger.warn(
-                        'main',
-                        'FLOW',
-                        `结算余额低于活动余额 | 活动=${lastActivityBalance} | 首次结算=${finalPoints} | 复核=${confirmed}`
-                    )
-                    if (confirmed !== finalPoints && confirmed < lastActivityBalance) {
-                        throw new Error('结算余额复核不一致，无法确认本轮净增积分')
+                let finalPoints: number
+                try {
+                    finalPoints = await this.browser.func.getCurrentPoints()
+                    if (finalPoints < lastActivityBalance) {
+                        const isMobile = this.cookies.desktop.length === 0
+                        const confirmed = await executionContext.run({ isMobile, account }, () =>
+                            this.browser.func.getCurrentPoints()
+                        )
+                        this.logger.warn(
+                            'main',
+                            'FLOW',
+                            `结算余额低于活动余额 | 活动=${lastActivityBalance} | 首次结算=${finalPoints} | 复核=${confirmed}`
+                        )
+                        if (confirmed !== finalPoints && confirmed < lastActivityBalance) {
+                            throw new Error('结算余额复核不一致，无法确认本轮净增积分')
+                        }
+                        finalPoints = confirmed
                     }
-                    finalPoints = confirmed
+                } catch (error) {
+                    const history = pointHistoryContext.getStore()
+                    const collectedPoints = history?.persistedGain
+                    if (history?.initial === undefined || collectedPoints === undefined || collectedPoints <= 0)
+                        throw error
+
+                    const settlementError = (error instanceof Error ? error.message : String(error)).replace(
+                        /\r?\n/g,
+                        ' '
+                    )
+                    return {
+                        initialPoints: history.initial,
+                        collectedPoints,
+                        error: [checkInError, `最终余额未确认（按流水结算）：${settlementError}`]
+                            .filter(Boolean)
+                            .join(' · '),
+                        settlementError
+                    }
                 }
                 const recordedInitialPoints = pointHistoryContext.getStore()?.initial ?? initialPoints
                 const collectedPoints = finalPoints - recordedInitialPoints
