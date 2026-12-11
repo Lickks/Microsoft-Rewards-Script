@@ -168,7 +168,7 @@ function renderBatchToolbar(root) {
         !loginSelected.length ||
         loginSelected.some(a => {
             const { usable, running } = controlState(a.serverId)
-            return !usable || running || ['queued', 'checking', 'waiting'].includes(a.login.state)
+            return !usable || running || ['queued', 'checking', 'needsLogin', 'waiting'].includes(a.login.state)
         })
     loginProgress.textContent = loginSelected.length
         ? `${loginSelected.filter(a => a.login.state === 'ready').length}/${loginSelected.length} 已就绪`
@@ -280,15 +280,16 @@ function renderAccountPanel(a, live) {
             ? 'pending'
             : displayStatus
 
-    const loginLabels = {
-        pending: '待登录',
-        queued: '排队登录',
-        checking: '检查会话',
-        waiting: '等待 AI 登录',
-        ready: '会话可用',
-        blocked: '登录受阻'
-    }
     const login = a.login
+    const loginLabels = {
+        pending: '待核验',
+        queued: login?.hasStoredSession ? '已有会话 · 等待核验' : '等待核验',
+        checking: login?.hasStoredSession ? '已有会话 · 核验中' : '正在核验',
+        needsLogin: login?.hasStoredSession ? '需重新登录' : '需要登录',
+        waiting: '等待 AI 登录',
+        ready: '已登录',
+        blocked: '核验受阻'
+    }
     const platform = login?.platform === 'mobile' ? '移动端' : login?.platform === 'desktop' ? '桌面端' : ''
     const loginLabel = login ? [loginLabels[login.state], platform, login.reason].filter(Boolean).join(' · ') : ''
     const runButton =
@@ -538,7 +539,7 @@ export default {
                   </label>
                   <span class="hint" id="accountsSelectedCount"><span id="accountsSelectedCountValue">0/0</span><span class="accounts-selected-label"> 已选</span></span>
                   <span class="hint" id="accountsLoginProgress" aria-live="polite"></span>
-                  <button type="button" class="btn btn-small" id="accountsPrepareLogin" hidden>登录本批</button>
+                  <button type="button" class="btn btn-small" id="accountsPrepareLogin" hidden>重新核验</button>
                   <button type="button" class="btn btn-primary btn-small accounts-run-selected" id="accountsRunSelected" aria-label="运行选中账号" title="运行选中账号" disabled><i class="ph ph-play accounts-run-selected-icon" aria-hidden="true"></i><span class="accounts-run-selected-label">运行选中账号</span></button>
               </div>
           </div>

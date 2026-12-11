@@ -29,12 +29,19 @@ function currentPage(context) {
 }
 
 export class LoginPreparation {
-    constructor(configRevision) {
+    constructor(configRevision, readStoredSessions = () => []) {
         this.configRevision = configRevision
+        this.readStoredSessions = readStoredSessions
         this.accounts = new Map()
         this.challenge = null
-        this.running = false
+        this.checking = false
+        this.signingIn = false
+        this.loginQueue = []
         this.revision = null
+    }
+
+    get running() {
+        return this.checking || this.signingIn
     }
 
     status(index, revision = this.configRevision()) {
@@ -43,26 +50,31 @@ export class LoginPreparation {
     }
 
     assertReady(accounts) {
-        if (this.running) throw failure('LOGIN_NOT_READY', '正在准备登录，请等待本批账号就绪。')
         const revision = this.configRevision()
         const pending = accounts.filter(account => this.status(account.index, revision).state !== 'ready')
         if (pending.length) {
-            throw failure('LOGIN_NOT_READY', `${pending.length} 个账号尚未就绪。请先在账号页登录本批。`)
+            throw failure('LOGIN_NOT_READY', `${pending.length} 个选中账号尚未就绪，请查看账号页的会话状态。`)
         }
     }
 
     invalidate(email) {
         for (const account of loadAccounts()) {
             if (account.email.toLowerCase() === email.toLowerCase()) {
-                this.accounts.set(account.index, { state: 'blocked', reason: '会话失效，请重新准备登录。' })
+                this.accounts.set(account.index, {
+                    state: 'pending',
+                    reason: '请复核会话是否仍然有效。'
+                })
             }
         }
     }
 
     start(accounts) {
-        if (this.running) throw failure('LOGIN_CONFLICT', '已有一批账号正在准备登录。')
+        if (this.checking) throw failure('LOGIN_CONFLICT', '正在核验账号，请等待本轮核验结束。')
         const revision = this.configRevision()
         if (!revision) throw failure('LOGIN_CONFLICT', '无法读取运行配置，请检查后重试。')
+        if (this.signingIn && this.revision !== revision) {
+            throw failure('LOGIN_CONFLICT', '配置已变化，请等待正在进行的登录结束。')
+        }
         const { MicrosoftRewardsBot } = require('../../dist/index.js')
         const { loadAccounts: loadRuntimeAccounts, loadConfig } = require('../../dist/util/Load.js')
         const runtimeAccounts = loadRuntimeAccounts()
@@ -70,73 +82,179 @@ export class LoginPreparation {
         if (new Set(emails).size !== emails.length) {
             throw failure('BAD_REQUEST', '存在重复的微软账号邮箱，请修正账号配置后重试。')
         }
-        const bot = new MicrosoftRewardsBot(loadConfig(true))
+        const config = loadConfig(true)
+        const stored = new Map()
+        for (const session of this.readStoredSessions(config.sessionPath)) {
+            if (!session.hasStorageState || !session.cookieCount) continue
+            const email = session.email.toLowerCase()
+            if (!stored.has(email)) stored.set(email, new Set())
+            stored.get(email).add(session.platform)
+        }
         if (this.revision !== revision) this.accounts.clear()
         this.revision = revision
-        this.running = true
-        const pending = accounts.map(account => {
-            const runtime = runtimeAccounts.find(candidate => candidate.email === account.email)
-            this.accounts.set(account.index, { state: 'queued' })
-            return { ...account, runtime }
-        })
-        void this.prepare(bot, pending)
+        const pending = []
+        for (const account of accounts) {
+            if (['needsLogin', 'waiting'].includes(this.status(account.index, revision).state)) continue
+            const savedPlatforms = stored.get(account.email.toLowerCase()) ?? new Set()
+            this.accounts.set(account.index, { state: 'queued', hasStoredSession: savedPlatforms.size > 0 })
+            pending.push({
+                ...account,
+                runtime: runtimeAccounts.find(candidate => candidate.email === account.email),
+                savedPlatforms
+            })
+        }
+        if (pending.length) void this.prepare(() => new MicrosoftRewardsBot(config), pending)
     }
 
-    async prepare(bot, accounts) {
+    async prepare(createBot, accounts) {
+        this.checking = true
         try {
-            for (const account of accounts) {
-                try {
-                    if (!account.runtime) throw new Error('账号配置已变化，请重新准备登录。')
-                    this.accounts.set(account.index, { state: 'checking', network: { http: 'checking' } })
-                    try {
-                        await bot.verifyLoginHttp(account.runtime)
-                    } catch {
-                        this.accounts.set(account.index, {
-                            state: 'blocked',
-                            reason: '独立 HTTP 连接微软失败。',
-                            network: { http: 'failed' }
-                        })
-                        continue
-                    }
-                    const platforms = bot.needsDesktopLogin() ? ['mobile', 'desktop'] : ['mobile']
-                    for (const platform of platforms) {
-                        await this.preparePlatform(bot, account, platform)
-                    }
-                    this.accounts.set(account.index, { state: 'ready', network: { http: 'ok', browser: 'ok' } })
-                } catch (error) {
-                    this.accounts.set(account.index, {
-                        ...this.accounts.get(account.index),
-                        state: 'blocked',
-                        reason: error instanceof Error ? error.message : '准备登录失败，请重试。'
-                    })
-                }
-            }
+            const remaining = accounts.values()
+            await Promise.all(
+                Array.from({ length: Math.min(3, accounts.length) }, async () => {
+                    for (const account of remaining) await this.checkAccount(createBot, account)
+                })
+            )
         } finally {
-            this.running = false
+            this.checking = false
         }
     }
 
-    async preparePlatform(bot, account, platform) {
+    async checkAccount(createBot, account) {
+        const { index, savedPlatforms } = account
+        const hasStoredSession = savedPlatforms.size > 0
+        this.accounts.set(index, { state: 'checking', hasStoredSession, network: { http: 'checking' } })
+        try {
+            if (!account.runtime) throw new Error('账号配置已变化，请重新核验。')
+            const bot = createBot()
+            try {
+                await bot.verifyLoginHttp(account.runtime)
+            } catch {
+                this.accounts.set(index, {
+                    state: 'blocked',
+                    hasStoredSession,
+                    reason: '独立 HTTP 连接微软失败。',
+                    network: { http: 'failed' }
+                })
+                return
+            }
+            const platforms = bot.needsDesktopLogin() ? ['mobile', 'desktop'] : ['mobile']
+            const missing = []
+            for (const platform of platforms) {
+                if (!savedPlatforms.has(platform)) {
+                    missing.push(platform)
+                    continue
+                }
+                this.accounts.set(index, {
+                    state: 'checking',
+                    platform,
+                    hasStoredSession,
+                    network: { http: 'ok', browser: 'checking' }
+                })
+                if (!(await this.checkStoredSession(bot, account, platform))) missing.push(platform)
+            }
+            if (!missing.length) {
+                this.accounts.set(index, { state: 'ready', network: { http: 'ok', browser: 'ok' } })
+                return
+            }
+            this.accounts.set(index, {
+                state: 'needsLogin',
+                platform: missing[0],
+                hasStoredSession,
+                network: { http: 'ok' }
+            })
+            this.loginQueue.push({ createBot, account, platforms: missing })
+            void this.processLoginQueue()
+        } catch (error) {
+            this.block(index, error)
+        }
+    }
+
+    block(index, error) {
+        this.accounts.set(index, {
+            ...this.accounts.get(index),
+            state: 'blocked',
+            reason: error instanceof Error ? error.message : '准备登录失败，请重试。'
+        })
+    }
+
+    async checkStoredSession(bot, account, platform) {
+        const { hasRewardsSession } = require('../../dist/browser/auth/PreparedSession.js')
+        const { saveStorageState } = require('../../dist/util/SessionStore.js')
+        const mobile = platform === 'mobile'
+        const page = await this.openBrowser(bot, account, mobile)
+        const context = page.context()
+        try {
+            const response = await this.navigateLogin(page, account.index)
+            if (response.host === 'login.live.com' || response.host === 'login.microsoftonline.com') return false
+            if (!(await hasRewardsSession(page))) {
+                const signInLink = page.locator('a[href*="/auth/login"]').first()
+                if (await signInLink.isVisible().catch(() => false)) return false
+                throw new Error('微软已响应，暂时无法确认会话。请稍后重新核验。')
+            }
+            saveStorageState(bot.config.sessionPath, account.email, mobile, await context.storageState())
+            return true
+        } finally {
+            await bot.browser.func.closeBrowser(context, account.email, false)
+        }
+    }
+
+    async processLoginQueue() {
+        if (this.signingIn) return
+        this.signingIn = true
+        try {
+            while (this.loginQueue.length) {
+                const { createBot, account, platforms } = this.loginQueue.shift()
+                try {
+                    const bot = createBot()
+                    for (const platform of platforms) await this.signIn(bot, account, platform)
+                    this.accounts.set(account.index, { state: 'ready', network: { http: 'ok', browser: 'ok' } })
+                } catch (error) {
+                    this.block(account.index, error)
+                }
+            }
+        } finally {
+            this.signingIn = false
+        }
+    }
+
+    async openBrowser(bot, account, mobile) {
+        try {
+            return await bot.openLoginPage(account.runtime, mobile)
+        } catch {
+            throw new Error('无法启动用于核验的浏览器。')
+        }
+    }
+
+    async navigateLogin(page, index) {
+        try {
+            const response = await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 25000 })
+            if (!response?.ok()) throw new Error('登录页面请求失败')
+            const current = currentPage(page.context())
+            this.accounts.get(index).network.browser = 'ok'
+            return current
+        } catch {
+            this.accounts.get(index).network.browser = 'failed'
+            throw new Error('浏览器连接微软登录页面失败。')
+        }
+    }
+
+    async signIn(bot, account, platform) {
         const { hasRewardsSession, verifyAccountProfile } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform === 'mobile'
-        this.accounts.set(account.index, { state: 'checking', platform, network: { http: 'ok', browser: 'checking' } })
-        let context
+        const status = this.accounts.get(account.index)
+        this.accounts.set(account.index, {
+            state: 'needsLogin',
+            platform,
+            hasStoredSession: status.hasStoredSession,
+            network: { http: 'ok' }
+        })
+        const page = await this.openBrowser(bot, account, mobile)
+        const context = page.context()
         try {
-            let page
-            try {
-                page = await bot.openLoginPage(account.runtime, mobile)
-                context = page.context()
-                const response = await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 25000 })
-                if (!response?.ok()) throw new Error('登录页面请求失败')
-                currentPage(context)
-            } catch {
-                this.accounts.set(account.index, { platform, network: { http: 'ok', browser: 'failed' } })
-                throw new Error('浏览器无法连接微软登录页面。')
-            }
-
+            await this.navigateLogin(page, account.index)
             const verify = async isActive => {
-                // Inspect a separate tab so a failed check leaves the AI on the current sign-in step.
                 const probe = await context.newPage()
                 try {
                     const response = await probe.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
@@ -151,12 +269,10 @@ export class LoginPreparation {
                     await probe.close().catch(() => {})
                 }
             }
-
-            if (await verify().catch(() => false)) return
-            this.accounts.set(account.index, { state: 'waiting', platform, network: { http: 'ok', browser: 'ok' } })
+            this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
             await this.waitForAI(context, account, platform, verify)
         } finally {
-            if (context) await bot.browser.func.closeBrowser(context, account.email, false)
+            await bot.browser.func.closeBrowser(context, account.email, false)
         }
     }
 

@@ -2,51 +2,78 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LoginPreparation } from './loginPreparation.js'
 
-const accounts = [
-    { index: 2, email: 'first@example.invalid', runtime: {} },
-    { index: 5, email: 'second@example.invalid', runtime: {} }
-]
+const accounts = [2, 5, 8, 11].map(index => ({
+    index,
+    email: `account-${index}@example.invalid`,
+    runtime: {},
+    savedPlatforms: new Set(['mobile', 'desktop'])
+}))
 
-test('a batch waits for every selected account and respects configuration changes', async () => {
+const createBot = () => ({ verifyLoginHttp: async () => {}, needsDesktopLogin: () => true })
+
+test('checks three accounts concurrently and accepts the ready subset despite an AI login waiting', async () => {
     let revision = 'old'
     const preparation = new LoginPreparation(() => revision)
     preparation.revision = revision
-    const browserChecks = []
-    preparation.preparePlatform = async (_bot, account, platform) => {
-        browserChecks.push([account.index, platform])
-        if (account.index === 5 && platform === 'desktop') throw new Error('desktop login failed')
+    const reached = []
+    const waitForFirstThree = Promise.withResolvers()
+    const ai = Promise.withResolvers()
+    const aiStarted = Promise.withResolvers()
+    const aiFinished = Promise.withResolvers()
+    preparation.checkStoredSession = async (_bot, account, platform) => {
+        if (platform === 'mobile') {
+            reached.push(account.index)
+            if (reached.length === 3) waitForFirstThree.resolve()
+            await waitForFirstThree.promise
+        }
+        return account.index !== 2 || platform !== 'desktop'
     }
-    const bot = { verifyLoginHttp: async () => {}, needsDesktopLogin: () => true }
-    preparation.running = true
-    assert.throws(() => preparation.assertReady(accounts), { code: 'LOGIN_NOT_READY' })
-    await preparation.prepare(bot, accounts)
-    assert.deepEqual(browserChecks, [
-        [2, 'mobile'],
-        [2, 'desktop'],
-        [5, 'mobile'],
-        [5, 'desktop']
-    ])
-    assert.equal(preparation.status(2).state, 'ready')
-    assert.equal(preparation.status(5).state, 'blocked')
-    assert.throws(() => preparation.assertReady(accounts), { code: 'LOGIN_NOT_READY' })
-    preparation.assertReady([accounts[0]])
+    const originalQueue = preparation.processLoginQueue.bind(preparation)
+    preparation.processLoginQueue = async () => {
+        await originalQueue()
+        aiFinished.resolve()
+    }
+    preparation.signIn = async () => {
+        aiStarted.resolve()
+        await ai.promise
+    }
+
+    const allChecked = preparation.prepare(createBot, accounts)
+    try {
+        await waitForFirstThree.promise
+        assert.deepEqual(reached, [2, 5, 8])
+        await aiStarted.promise
+        await allChecked
+        assert.deepEqual(reached, [2, 5, 8, 11])
+        assert.equal(preparation.status(2).state, 'needsLogin')
+        assert.equal(preparation.status(11).state, 'ready')
+        assert.throws(() => preparation.assertReady(accounts), { code: 'LOGIN_NOT_READY' })
+        preparation.assertReady(accounts.slice(1))
+    } finally {
+        ai.resolve()
+        await aiFinished.promise
+    }
+    preparation.assertReady(accounts)
     revision = 'new'
-    assert.throws(() => preparation.assertReady([accounts[0]]), { code: 'LOGIN_NOT_READY' })
+    assert.throws(() => preparation.assertReady(accounts), { code: 'LOGIN_NOT_READY' })
 })
 
-test('independent HTTP failure prevents opening an account browser', async () => {
+test('classifies network errors without sending a saved session to AI login', async () => {
     const preparation = new LoginPreparation(() => 'current')
     preparation.revision = 'current'
-    preparation.preparePlatform = async () => assert.fail('browser must not be opened')
+    preparation.checkStoredSession = async () => assert.fail('browser must not be opened')
+    preparation.signIn = async () => assert.fail('AI login must not be opened')
     await preparation.prepare(
-        {
+        () => ({
             verifyLoginHttp: async () => {
                 throw new Error('proxy unreachable')
             }
-        },
+        }),
         [accounts[0]]
     )
     assert.deepEqual(preparation.status(2).network, { http: 'failed' })
+    assert.equal(preparation.status(2).state, 'blocked')
+    assert.equal(preparation.status(2).hasStoredSession, true)
     assert.throws(() => preparation.assertReady([accounts[0]]), { code: 'LOGIN_NOT_READY' })
 })
 

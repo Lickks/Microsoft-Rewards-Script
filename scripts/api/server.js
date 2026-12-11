@@ -120,10 +120,13 @@ const ALLOW_SCHEDULE_WRITE = envBool('API_ALLOW_SCHEDULE_WRITE', false)
 
 const PREPARED_LOGIN = envStr('REWARDS_PREPARED_LOGIN') === 'true'
 const loginPreparation = PREPARED_LOGIN
-    ? new LoginPreparation(() => {
-          const config = loadConfigSafe(projectRoot)?.data
-          return config ? crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex') : null
-      })
+    ? new LoginPreparation(
+          () => {
+              const config = loadConfigSafe(projectRoot)?.data
+              return config ? crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex') : null
+          },
+          sessionPath => listStoredSessions(projectRoot, sessionPath).sessions
+      )
     : null
 
 function selectRunAccounts(body) {
@@ -895,6 +898,14 @@ server.listen(PORT, HOST, () => {
         name: pkgName,
         version: pkgVersion,
         auth: Boolean(TOKEN)
+    }
+    if (loginPreparation && TOKEN) {
+        try {
+            const accounts = loadAccounts()
+            if (accounts.length) loginPreparation.start(accounts)
+        } catch (error) {
+            log('WARN', '登录会话自动核验未启动，请检查配置后在面板重试。', error.message)
+        }
     }
     process.stdout.write(`__API_READY__ ${JSON.stringify(ready)}\n`)
 })
