@@ -645,6 +645,33 @@ function v4RunToEntries({ run, endedAt, runId, skips }) {
                     pointsKnown: false
                 })
             }
+            for (const offer of new Set(a.incompleteOffers || [])) {
+                incomplete.push({
+                    activity: 'v4-search-on-bing',
+                    label: '使用 Bing 搜索',
+                    category: 'incomplete',
+                    status: 'unconfirmed',
+                    reason: 'offer-not-complete',
+                    offerId: offer.replace(/^offerId=/, ''),
+                    message: '活动未确认完成',
+                    pointsGained: 0,
+                    pointsKnown: false
+                })
+            }
+            if (a.searchError) {
+                incomplete.push({
+                    activity: 'search',
+                    label: '搜索',
+                    category: 'incomplete',
+                    status: 'failed',
+                    reason: 'activity-error',
+                    platform: a.searchError.startsWith('移动端') ? 'mobile' : 'desktop',
+                    message: a.searchError,
+                    pointsGained: 0,
+                    pointsKnown: false
+                })
+                if (status === 'completed') status = 'partial'
+            }
             if (a.edgeBrowsing) {
                 const item = v4EdgeItem(a.edgeBrowsing)
                 ;(item.category === 'completed'

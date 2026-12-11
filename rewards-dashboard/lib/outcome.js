@@ -28,7 +28,7 @@ function completedBotOutcome(bot) {
     }
     // Any other signal (SIGSEGV, SIGABRT...) is the process crashing.
     if (exit?.signal) return 'error'
-    if (run.status === 'partial') return run.totals ? 'success' : 'error'
+    if (run.status === 'partial') return run.totals ? 'partial' : 'error'
     if (exit?.code != null && exit.code !== 0) return 'error'
     return 'success'
 }

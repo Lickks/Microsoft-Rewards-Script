@@ -178,12 +178,14 @@ function toHistoryRecord(entry) {
         startedAt: entry.startedAt,
         endedAt: entry.endedAt,
         exit: entry.exit,
+        status: entry.run?.status,
         version: entry.run?.version ?? null,
         collected: entry.run?.collected ?? 0,
         accounts: (entry.run?.accounts ?? []).map(a => ({
             email: a.email,
             collected: a.collectedPoints ?? a.live?.gained ?? 0,
             success: a.success,
+            searchError: a.searchError,
             error: a.error,
             streakProtection: a.streakProtection ?? null,
             edgeBrowsing: a.edgeBrowsing ?? null

@@ -348,7 +348,6 @@ const STATUS_ALIASES = {
     full: 'success',
     done: 'success',
     completed: 'success',
-    partial: 'success',
     crashed: 'error',
     failed: 'error',
     cancelled: 'stopped'

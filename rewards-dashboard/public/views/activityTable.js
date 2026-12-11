@@ -234,11 +234,14 @@ function syntheticRows(day) {
     }
     if (day.points.unattributed) {
         const est = day.points.estimatedUnattributed || 0
-        const why = `脚本未记录这些积分对应的活动${est > 0 ? `，其中约 ${U.fmtNumber(est)} 积分与上述未上报活动的余额变化相符` : '（例如打卡任务中的步骤）'}`
+        const why =
+            day.points.unattributed < 0
+                ? `分类合计超出净增 ${U.fmtNumber(-day.points.unattributed)} 分`
+                : `脚本未记录这些积分对应的活动${est > 0 ? `，其中约 ${U.fmtNumber(est)} 积分与上述未上报活动的余额变化相符` : '（例如打卡任务中的步骤）'}`
         rows.push(`<tr class="act-row act-row--unattributed">
-      <td class="act-name"><span class="act-static">未归类</span>${inlineDetail(why)}</td>
+      <td class="act-name"><span class="act-static">${day.points.unattributed < 0 ? '分类超额' : '待归类'}</span>${inlineDetail(why)}</td>
       <td><span class="act-state act-state--na">\u2014</span></td>
-      <td class="act-num"><span class="act-pts">${U.fmtSigned(day.points.unattributed)}</span></td>
+      <td class="act-num"><span class="act-pts">${U.fmtNumber(Math.abs(day.points.unattributed))}</span></td>
       <td class="act-detail">${U.escapeHtml(why)}</td>
     </tr>`)
     }
@@ -253,7 +256,7 @@ function totals(day) {
     return `<dl class="act-totals">
       ${cell('脚本获得', U.fmtSigned(p.gained))}
       ${cell('已归类', U.fmtSigned(p.attributed))}
-      ${cell('未归类', U.fmtSigned(p.unattributed))}
+      ${cell(p.unattributed < 0 ? '分类超额' : '待归类', U.fmtNumber(Math.abs(p.unattributed)))}
       ${cell('积分余额', p.balanceEnd != null ? `${U.fmtNumber(p.balanceEnd)}${delta != null ? ` <span class="act-total-sub">(${U.fmtSigned(delta)})</span>` : ''}` : '\u2013')}
     </dl>${p.reconciled ? '' : `<p class="act-warn"><i class="ph ph-warning" aria-hidden="true"></i> 获得的积分与分类积分合计相差 ${U.fmtSigned(diff)}。</p>`}`
 }

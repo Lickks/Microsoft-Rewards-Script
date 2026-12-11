@@ -140,14 +140,9 @@ function pointEventSource(title, message) {
         case 'SEARCH-BING':
             return message.startsWith('必应搜索完成') ? 'search' : null
         case 'SEARCH-BONUS':
-            return message.startsWith('必应搜索完成') ? 'bonus' : null
+            return /^(必应搜索完成|奖励搜索完成|奖励搜索中止)/.test(message) ? 'bonus' : null
         case 'READ-TO-EARN':
-            return message.startsWith('文章后的积分变化') ||
-                message.startsWith('未获得积分，停止读文赚积分') ||
-                message.startsWith('已阅读第') ||
-                message.startsWith('读文赚积分完成')
-                ? 'read'
-                : null
+            return message.startsWith('已阅读第') ? 'read' : null
         case 'DAILY-CHECK-IN':
             return message.startsWith('每日签到完成') ? 'checkIn' : null
         case 'CLAIM-BONUS-POINTS':
@@ -170,8 +165,8 @@ function pointEventSource(title, message) {
                 : null
         case 'PUNCHCARD':
             return message.includes('COMPLETE') || message.includes('in progress') ? 'punchcard' : null
-        case 'SEARCH-ON-BING-SEARCH':
-            return message.startsWith('SearchOnBing 活动完成') ? 'searchOnBing' : null
+        case 'SEARCH-ON-BING':
+            return /^SearchOnBing (完成|失败) \|/.test(message) ? 'searchOnBing' : null
         default:
             return null
     }
@@ -233,8 +228,8 @@ function applyLivePoints(state, entry) {
     const source = pointEventSource(entry.title, msg)
     if (!source) return false
 
-    const gained = numericField(msg, 'pointsGained')
-    const balance = numericField(msg, 'currentBalance')
+    const gained = numericField(msg, 'pointsGained') ?? numericField(msg, '获得积分')
+    const balance = numericField(msg, 'currentBalance') ?? numericField(msg, '当前余额')
     if (gained == null && balance == null) return false
     return addGain(target(), gained ?? 0, balance, source)
 }
@@ -356,6 +351,17 @@ export function applyLogToRunState(state, entry) {
         })
         if (state.errors.length > 200) state.errors.shift()
 
+        if (entry.level === 'error' && entry.title === 'SEARCH-BING' && msg.startsWith('搜索会话出错')) {
+            const account = ensureAccount(state, state.userToEmail[entry.user])
+            if (account) {
+                const platform = entry.platform === 'MOBILE' ? '移动端' : '桌面端'
+                const reason = /dns error|name resolution/i.test(msg)
+                    ? 'DNS 解析失败'
+                    : msg.split(' | ').slice(1).join(' | ')
+                account.searchError = platform + '搜索中断，' + (reason || '未取得错误详情')
+            }
+        }
+
         const ff = msg.match(RE.flowFailed)
         if (ff) {
             const acc = ensureAccount(state, ff[1])
@@ -368,6 +374,10 @@ export function applyLogToRunState(state, entry) {
 
     if (!entry.parsed) return null
 
+    if (entry.title === 'SEARCH-ON-BING' && msg.startsWith('SearchOnBing 失败 |')) {
+        const account = ensureAccount(state, state.userToEmail[entry.user])
+        if (account) (account.incompleteOffers ??= []).push(msg.split(' | ')[1])
+    }
     if (applyLivePoints(state, entry)) return 'points'
     const edgeBrowsingEvent = applyEdgeBrowsing(state, entry)
     if (edgeBrowsingEvent) return edgeBrowsingEvent
@@ -494,6 +504,11 @@ export function applyLogToRunState(state, entry) {
                     newTotal: Number(m[4]),
                     runtimeMinutes: Number(m[5])
                 }
+                state.status =
+                    msg.startsWith('账户处理结束，存在失败活动') ||
+                    Object.values(state.accounts).some(a => a.searchError || a.incompleteOffers?.length)
+                        ? 'partial'
+                        : 'completed'
                 state.finished = true
                 state.pendingDelay = null
                 return 'run-end'
@@ -518,6 +533,7 @@ export function summarizeRunState(state) {
 
     const current = state.currentEmail ? state.accounts[state.currentEmail] : null
     return {
+        status: state.status,
         version: state.version,
         clusters: state.clusters,
         accountsTotal: state.accountsTotal,

@@ -340,8 +340,8 @@ function renderFooter() {
               ? '已中断'
               : outcome === 'stopped'
                 ? '已停止'
-                : outcome === 'success'
-                  ? '成功'
+                : outcome === 'success' || outcome === 'partial'
+                  ? U.pillParts(outcome).label
                   : s.botRunning
                     ? '运行中'
                     : '已连接'

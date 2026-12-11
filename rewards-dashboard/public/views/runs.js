@@ -92,7 +92,7 @@ function renderRuns() {
                       : '\u2013'
             return `<tr>
                 <td${serverClass}>${U.escapeHtml(r.serverName)}</td>
-                <td>${U.statusPill(r.status, r.outcome ? `脚本上报：${r.outcome}` : '')}</td>
+                <td>${U.statusPill(r.status === 'done' ? r.outcome || r.status : r.status, r.outcome ? `脚本上报：${r.outcome}` : '')}</td>
                 <td>${U.escapeHtml(U.fmtDateTime(r.startTs || r.endTs))}</td>
                 <td>${U.escapeHtml(duration)}</td>
                 <td class="num">${r.accountsProcessed != null ? U.fmtNumber(r.accountsProcessed) : '\u2013'}${r.totalAccounts ? ` / ${U.fmtNumber(r.totalAccounts)}` : ''}</td>
@@ -114,7 +114,8 @@ function exitPill(run) {
         [130, 137, 143].includes(exit?.code)
     )
         return U.statusPill('stopped')
-    if (['done', 'success', 'partial', 'full', 'completed'].includes(run?.status) || exit?.code === 0)
+    if (run?.status === 'partial' || run?.outcome === 'partial') return U.statusPill('partial')
+    if (['done', 'success', 'full', 'completed'].includes(run?.status) || exit?.code === 0)
         return U.statusPill('success')
     if (['error', 'failed', 'crashed'].includes(run?.status) || exit?.error || exit?.code != null)
         return U.statusPill('error')
@@ -141,15 +142,16 @@ function renderExits() {
             const stopped = (run.accounts || []).filter(
                 account => account.success === false && /run cancelled|stopped/i.test(account.error || '')
             ).length
-            const ok = (run.accounts || []).filter(a => a.success === true).length
+            const ok = (run.accounts || []).filter(a => a.success === true && !a.searchError).length
+            const partial = (run.accounts || []).filter(a => a.success === true && a.searchError).length
             const isOpen = openExit === i
             const detail = isOpen
                 ? `<ul class="runacc-list">${(run.accounts || [])
                       .map(
                           a => `<li class="runacc" data-server-id="${U.escapeAttr(run.serverId || '')}">
-                            ${U.statusPill(a.success === true ? 'success' : /run cancelled|stopped/i.test(a.error || '') ? 'stopped' : 'error')}
+                            ${U.statusPill(a.success === true ? (a.searchError ? 'partial' : 'success') : /run cancelled|stopped/i.test(a.error || '') ? 'stopped' : 'error')}
                             <span class="runacc-email">${U.escapeHtml(a.email)}</span>
-                            <span class="runacc-detail">${U.escapeHtml(a.error ? a.error : `${U.fmtSigned(a.collected)} 积分`)}</span>
+                            <span class="runacc-detail">${U.escapeHtml([`${U.fmtSigned(a.collected)} 积分`, a.error, a.searchError].filter(Boolean).join(' · '))}</span>
                           </li>`
                       )
                       .join('')}</ul>`
@@ -160,7 +162,7 @@ function renderExits() {
                     ${exitPill(run)}
                     <span${hasRemovedHistory() ? '' : ' class="multi-server-only"'}>${U.escapeHtml(run.serverName)}</span>
                     <span class="exit-when">${U.escapeHtml(U.fmtDateTime(run.endedAt || run.startedAt))}</span>
-                    <span class="exit-meta">${U.fmtSigned(run.collected || 0)} 积分 \u00b7 ${ok} 个成功${stopped ? ` \u00b7 ${stopped} 个已停止` : ''}${failed ? ` \u00b7 ${failed} 个失败` : ''}</span>
+                    <span class="exit-meta">${U.fmtSigned(run.collected || 0)} 积分 \u00b7 ${ok} 个成功${partial ? ` · ${partial} 个部分完成` : ''}${stopped ? ` \u00b7 ${stopped} 个已停止` : ''}${failed ? ` \u00b7 ${failed} 个失败` : ''}</span>
                     <span class="exit-chevron" aria-hidden="true">${isOpen ? '\u25BE' : '\u25B8'}</span>
                 </button>
                 ${detail}
