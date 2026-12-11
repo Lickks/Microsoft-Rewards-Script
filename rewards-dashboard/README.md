@@ -23,3 +23,9 @@ docker compose --profile dashboard up -d --build
 ## 源码来源
 
 基于 [mgrimace/rewards-dashboard](https://github.com/mgrimace/rewards-dashboard/tree/d1d8295066712e78b5175fced9eed8f3561f1a7f) 的 `d1d8295` 提交，遵循随附的 [MIT 许可证](LICENSE)。
+
+## Docker 登录准备
+
+使用 API 模式时，在「账号」页勾选本批账号，选择「登录本批」。任务容器依次检查移动端及任务所需的桌面端会话。所有选中账号显示「会话可用」后即可运行。定时任务也只启动已就绪的账号批次。容器重启后再次选择「登录本批」，仍有效的会话会直接复用。
+
+已配置账号代理时，登录浏览器和任务通过该代理访问 Microsoft，任务中的独立 HTTP 客户端也使用该代理。面板会提示浏览器或 HTTP 连接失败。若现有 AI 在容器外运行，可在原 Compose 配置中将执行服务的控制 API 映射到本机回环地址，例如 `127.0.0.1:3010:3010`。验证页面和输入接口由执行服务提供。可配置 `API_LOGIN_AGENT_TOKEN` 为 AI 单独授权。

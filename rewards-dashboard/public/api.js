@@ -64,6 +64,7 @@ export const api = {
             activityDays: (days = 14) => get(`/api/activity-days?days=${days}`),
             runs: (limit = 100, offset = 0) => get(`/api/runs?limit=${limit}&offset=${offset}`),
             logs: (limit = 500) => get(`/api/logs?limit=${limit}`),
+            prepareLogin: (body = {}) => call('POST', '/api/login/prepare', body, false, id),
             control: (action, body = {}) => call('POST', `/api/control/${action}`, body, false, id),
             deleteDashboardAccount: email =>
                 call('DELETE', `/api/dashboard-accounts/${encodeURIComponent(email)}`, undefined, false, id)

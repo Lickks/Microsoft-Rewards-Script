@@ -88,16 +88,20 @@ async function deleteAccount(account) {
     }
 }
 
-async function runSelectedAccounts() {
+async function runSelectedAccounts(prepareLogin = false) {
     if (!context) return
     const configured = selectableAccounts()
     const targets = groups.filter(group =>
-        configured.some(a => a.serverId === group.server.id && selectedForBatch.has(a.key))
+        configured.some(
+            a => a.serverId === group.server.id && selectedForBatch.has(a.key) && (!prepareLogin || a.login)
+        )
     )
     if (!targets.length) return
     if (
         targets.length > 1 &&
-        !window.confirm(`在以下服务器上运行选中的账号？\n\n${targets.map(g => g.server.name).join('\n')}`)
+        !window.confirm(
+            `在以下服务器上${prepareLogin ? '准备选中账号的登录' : '运行选中的账号'}？\n\n${targets.map(g => g.server.name).join('\n')}`
+        )
     )
         return
 
@@ -110,9 +114,9 @@ async function runSelectedAccounts() {
                 const excludedAccountIndexes = serverAccounts
                     .filter(a => !selectedForBatch.has(a.key))
                     .map(a => a.index)
-                return context.api
-                    .forServer(group.server.id)
-                    .control('start', excludedAccountIndexes.length ? { excludedAccountIndexes } : {})
+                const client = context.api.forServer(group.server.id)
+                const body = excludedAccountIndexes.length ? { excludedAccountIndexes } : {}
+                return prepareLogin ? client.prepareLogin(body) : client.control('start', body)
             })
         )
         const failures = results.flatMap((result, index) =>
@@ -120,8 +124,10 @@ async function runSelectedAccounts() {
         )
         context.toast(
             failures.length
-                ? `部分运行启动失败：${failures.join(' · ')}`
-                : `已在 ${targets.length} 台服务器上启动选中的账号。`,
+                ? failures.join(' · ')
+                : prepareLogin
+                  ? '已开始准备登录。请查看账号就绪状态。'
+                  : `已在 ${targets.length} 台服务器上启动选中的账号。`,
             failures.length ? 'error' : 'success'
         )
         context.invalidate()
@@ -152,15 +158,32 @@ function renderBatchToolbar(root) {
     allBtn.indeterminate = count > 0 && count < total
     allBtn.disabled = total === 0
 
+    const selected = configured.filter(a => selectedForBatch.has(a.key))
+    const loginSelected = selected.filter(a => a.login)
+    const prepareBtn = U.$('#accountsPrepareLogin', root)
+    const loginProgress = U.$('#accountsLoginProgress', root)
+    prepareBtn.hidden = !configured.some(a => a.login)
+    prepareBtn.disabled =
+        batchRunning ||
+        !loginSelected.length ||
+        loginSelected.some(a => {
+            const { usable, running } = controlState(a.serverId)
+            return !usable || running || ['queued', 'checking', 'waiting'].includes(a.login.state)
+        })
+    loginProgress.textContent = loginSelected.length
+        ? `${loginSelected.filter(a => a.login.state === 'ready').length}/${loginSelected.length} 已就绪`
+        : ''
+
     const runBtn = U.$('#accountsRunSelected', root)
     runBtn.disabled =
         batchRunning ||
         count === 0 ||
+        loginSelected.some(a => a.login.state !== 'ready') ||
         configured.some(account => {
             const { usable, running } = controlState(account.serverId)
             return selectedForBatch.has(account.key) && (!usable || running)
         })
-    U.$('.accounts-run-selected-label', runBtn).textContent = batchRunning ? '正在启动…' : '运行选中账号'
+    U.$('.accounts-run-selected-label', runBtn).textContent = batchRunning ? '正在提交…' : '运行选中账号'
 }
 
 function protectionPresentation(account) {
@@ -257,10 +280,21 @@ function renderAccountPanel(a, live) {
             ? 'pending'
             : displayStatus
 
+    const loginLabels = {
+        pending: '待登录',
+        queued: '排队登录',
+        checking: '检查会话',
+        waiting: '等待 AI 登录',
+        ready: '会话可用',
+        blocked: '登录受阻'
+    }
+    const login = a.login
+    const platform = login?.platform === 'mobile' ? '移动端' : login?.platform === 'desktop' ? '桌面端' : ''
+    const loginLabel = login ? [loginLabels[login.state], platform, login.reason].filter(Boolean).join(' · ') : ''
     const runButton =
         a.configured && Number.isInteger(a.index)
             ? `<button type="button" class="btn btn-primary btn-small acc-run-button" data-run-account="${U.escapeAttr(a.key)}" aria-label="仅运行 ACCOUNT_${a.index}" ${
-                  !usable || running || launching.has(a.key) ? 'disabled' : ''
+                  !usable || running || launching.has(a.key) || (login && login.state !== 'ready') ? 'disabled' : ''
               } title="仅运行 ACCOUNT_${a.index}"><i class="ph ph-play acc-run-icon" aria-hidden="true"></i><span class="acc-run-label">${launching.has(a.key) ? '正在启动…' : '单独运行'}</span></button>`
             : ''
 
@@ -358,6 +392,7 @@ function renderAccountPanel(a, live) {
             </h2>
             ${a.index != null ? `<span class="tag-mini acc-tag-account-id">ACCOUNT_${a.index}</span>` : ''}
             ${a.configured ? '' : '<span class="tag-mini">unconfigured</span>'}
+            ${loginLabel ? `<span class="hint">${U.escapeHtml(loginLabel)}</span>` : ''}
           </div>
         </div>
         <span class="acc-detail-actions">${selectCheckbox}${runButton}</span>
@@ -501,7 +536,9 @@ export default {
                       <input type="checkbox" id="accountsSelectAll">
                       <span>全选</span>
                   </label>
-                  <span class="hint" id="accountsSelectedCount"><span id="accountsSelectedCountValue">0/0</span><span class="accounts-selected-label"> selected</span></span>
+                  <span class="hint" id="accountsSelectedCount"><span id="accountsSelectedCountValue">0/0</span><span class="accounts-selected-label"> 已选</span></span>
+                  <span class="hint" id="accountsLoginProgress" aria-live="polite"></span>
+                  <button type="button" class="btn btn-small" id="accountsPrepareLogin" hidden>登录本批</button>
                   <button type="button" class="btn btn-primary btn-small accounts-run-selected" id="accountsRunSelected" aria-label="运行选中账号" title="运行选中账号" disabled><i class="ph ph-play accounts-run-selected-icon" aria-hidden="true"></i><span class="accounts-run-selected-label">运行选中账号</span></button>
               </div>
           </div>
@@ -535,6 +572,9 @@ export default {
             render(root)
         })
 
+        U.$('#accountsPrepareLogin', root).addEventListener('click', () => {
+            void runSelectedAccounts(true)
+        })
         U.$('#accountsRunSelected', root).addEventListener('click', () => {
             runSelectedAccounts()
         })

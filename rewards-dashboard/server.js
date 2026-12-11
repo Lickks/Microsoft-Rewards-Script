@@ -588,6 +588,7 @@ async function forwardRequest(runtime, res, method, apiPath, body, retryComplete
             method === 'POST' &&
             apiPath === '/start' &&
             status === 409 &&
+            e.body?.code !== 'LOGIN_NOT_READY' &&
             (await waitForCompletedBotToIdle(runtime)) &&
             runtime.isActive()
         ) {
@@ -1202,6 +1203,10 @@ async function handleApi(req, res, url) {
         } catch (e) {
             return sendJson(res, 500, { error: runtime.scrub(e.message) })
         }
+    }
+
+    if (pathname === '/api/login/prepare' && method === 'POST') {
+        return forward(res, 'POST', '/login/prepare', await readJsonBody(req))
     }
 
     // control

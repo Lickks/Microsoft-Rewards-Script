@@ -154,9 +154,9 @@ export function loadAccounts(): Account[] {
     }
 }
 
-export function loadConfig(): Config {
+export function loadConfig(refresh = false): Config {
     try {
-        if (configCache) {
+        if (configCache && !refresh) {
             return configCache
         }
 

@@ -77,6 +77,10 @@ echo "[entrypoint] Config ready."
 # Link the generated config back to the root so the app script can find it
 ln -sf "$CONFIG_FILE" "$SCRIPT_DIR/config.json"
 
+if [ "${API_MODE:-false}" = "true" ]; then
+  export REWARDS_PREPARED_LOGIN=true
+fi
+
 # Snapshot the full container environment for cron-spawned runs
 export -p > /etc/container_env
 chmod 600 /etc/container_env

@@ -100,6 +100,11 @@ if (!ready) {
 // Trigger the run.
 const { status, body } = await request('POST', '/start', buildStartBody())
 
+if (status === 409 && body?.code === 'LOGIN_NOT_READY') {
+    console.error(`[trigger] ${body.error}`)
+    process.exit(1)
+}
+
 if (status === 409) {
     console.log('[trigger] A run is already in progress (409 Conflict). Skipping.')
     process.exit(0)

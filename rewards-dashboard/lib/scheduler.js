@@ -202,8 +202,12 @@ class Scheduler {
                 } catch (e) {
                     const transient = !e.statusCode || e.statusCode >= 500
                     if (recovered && transient && ++this.recoveryAttempts < 5) settled = false
-                    this.lastResult =
-                        e.statusCode === 409 ? 'skipped (the API already had a run active)' : `failed: ${e.message}`
+                    if (e.body?.code === 'LOGIN_NOT_READY') {
+                        this.lastResult = e.body.error
+                    } else {
+                        this.lastResult =
+                            e.statusCode === 409 ? 'skipped (the API already had a run active)' : `failed: ${e.message}`
+                    }
                     this.log('warn', `Scheduled run could not start${settled ? '' : ' (will retry)'}: ${e.message}`)
                 }
             }

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 
 import { ProcessManager } from './processManager.js'
+import { LoginPreparation } from './loginPreparation.js'
 import { buildExcludedAccountsEnv, buildSingleAccountEnv, loadAccounts, mergeAccountStats } from './accounts.js'
 import {
     validateConfig,
@@ -108,6 +109,7 @@ const PORT =
         ? integerSetting('--port', cliArgs.port, 3010, { max: 65535 })
         : integerSetting('API_PORT', envStr('API_PORT'), 3010, { max: 65535 })
 const TOKEN = envStr('API_TOKEN') ?? (typeof cliArgs.token === 'string' ? cliArgs.token : undefined)
+const LOGIN_AGENT_TOKEN = envStr('API_LOGIN_AGENT_TOKEN')
 const CORS_ORIGIN = envStr('API_CORS_ORIGIN') ?? '*'
 const LOG_BUFFER = integerSetting('API_LOG_BUFFER', envStr('API_LOG_BUFFER'), 2000)
 const STOP_TIMEOUT_MS = integerSetting('API_STOP_TIMEOUT_MS', envStr('API_STOP_TIMEOUT_MS'), 15000)
@@ -115,6 +117,30 @@ const ALLOW_ENV_OVERRIDES = envBool('API_ALLOW_ENV_OVERRIDES', false)
 const REVEAL_ENABLED = envBool('API_ALLOW_CONFIG_REVEAL', false)
 const ALLOW_CONFIG_WRITE = envBool('API_ALLOW_CONFIG_WRITE', false)
 const ALLOW_SCHEDULE_WRITE = envBool('API_ALLOW_SCHEDULE_WRITE', false)
+
+const PREPARED_LOGIN = envStr('REWARDS_PREPARED_LOGIN') === 'true'
+const loginPreparation = PREPARED_LOGIN
+    ? new LoginPreparation(() => {
+          const config = loadConfigSafe(projectRoot)?.data
+          return config ? crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex') : null
+      })
+    : null
+
+function selectRunAccounts(body) {
+    if (body.accountIndex != null && body.excludedAccountIndexes != null) {
+        throw Object.assign(new Error('`accountIndex` and `excludedAccountIndexes` cannot be used together.'), {
+            code: 'BAD_REQUEST'
+        })
+    }
+    if (body.accountIndex != null) {
+        const { env, account } = buildSingleAccountEnv(body.accountIndex)
+        return { env, selectedAccount: account, excludedAccounts: [], includedAccounts: [account] }
+    }
+    if (body.excludedAccountIndexes != null) {
+        return { ...buildExcludedAccountsEnv(body.excludedAccountIndexes), selectedAccount: null }
+    }
+    return { selectedAccount: null, excludedAccounts: [], includedAccounts: loadAccounts() }
+}
 
 const RUN_HISTORY = integerSetting('API_RUN_HISTORY', envStr('API_RUN_HISTORY'), 20)
 const DIAG_DIR = envStr('API_DIAGNOSTICS_DIR') ?? path.join(projectRoot, 'diagnostics')
@@ -149,9 +175,12 @@ const pm = new ProcessManager({
     stopTimeoutMs: STOP_TIMEOUT_MS,
     logBufferSize: LOG_BUFFER,
     historySize: RUN_HISTORY,
+    loginEvents: PREPARED_LOGIN,
     name: pkgName,
     version: pkgVersion
 })
+
+if (loginPreparation) pm.on('sessionExpired', email => loginPreparation.invalidate(email))
 
 const startedAt = Date.now()
 
@@ -349,7 +378,10 @@ const requestHandler = async (req, res) => {
         return res.end()
     }
 
-    if (TOKEN && !isAuthorized(req, url)) {
+    const loginChallengePath = /^\/login\/challenge(?:\/[a-f0-9-]{36})?$/.test(pathname)
+    const providedToken = loginChallengePath && LOGIN_AGENT_TOKEN ? tokenFromReq(req, url) : null
+    const loginAgentAuthorized = providedToken && safeEqual(providedToken, LOGIN_AGENT_TOKEN)
+    if (TOKEN && !isAuthorized(req, url) && !loginAgentAuthorized) {
         return sendJson(res, 401, {
             error: 'Unauthorized',
             hint: 'Provide the API token via Authorization: Bearer or X-API-Key. Browser EventSource may use ?token= only on /events. All endpoints require authentication while API_TOKEN is set.'
@@ -374,6 +406,9 @@ const requestHandler = async (req, res) => {
                     'GET /errors',
                     'GET /history',
                     'GET /accounts',
+                    ...(PREPARED_LOGIN
+                        ? ['POST /login/prepare', 'GET /login/challenge', 'POST /login/challenge/:id']
+                        : []),
                     'GET /sessions',
                     'GET /diagnostics',
                     'GET /events',
@@ -457,7 +492,40 @@ const requestHandler = async (req, res) => {
         // account overview
         if (method === 'GET' && pathname === '/accounts') {
             const accounts = mergeAccountStats(loadAccounts(), pm.getHistory().map(toHistoryRecord))
+            const revision = loginPreparation?.configRevision()
+            if (loginPreparation) {
+                for (const account of accounts) account.login = loginPreparation.status(account.index, revision)
+            }
             return sendJson(res, 200, { accounts, count: accounts.length })
+        }
+
+        if (pathname.startsWith('/login/')) {
+            if (!loginPreparation) return sendJson(res, 404, { error: '登录准备未启用。' })
+            if (!TOKEN) return sendJson(res, 403, { error: '请配置 API_TOKEN 后使用登录准备。' })
+            res.setHeader('Cache-Control', 'no-store')
+
+            if (method === 'POST' && pathname === '/login/prepare') {
+                const body = await readJsonObject(req)
+                if (pm.getStatus().state !== 'idle') {
+                    return sendJson(res, 409, { error: '请先结束运行，再准备登录。', code: 'RUN_ACTIVE' })
+                }
+                const { includedAccounts } = selectRunAccounts(body)
+                if (!includedAccounts.length) return sendJson(res, 400, { error: '没有可准备的账号。' })
+                loginPreparation.start(includedAccounts)
+                return sendJson(res, 202, { count: includedAccounts.length })
+            }
+            if (method === 'GET' && pathname === '/login/challenge') {
+                return sendJson(res, 200, {
+                    preparing: loginPreparation.running,
+                    challenge: loginPreparation.describe()
+                })
+            }
+            const challengePath = /^\/login\/challenge\/([a-f0-9-]{36})$/.exec(pathname)
+            if (method === 'POST' && challengePath) {
+                const data = await loginPreparation.interact(challengePath[1], await readJsonObject(req))
+                return sendJson(res, 200, data)
+            }
+            return sendJson(res, 404, { error: '未知的登录操作。' })
         }
 
         // session list
@@ -480,9 +548,9 @@ const requestHandler = async (req, res) => {
         }
 
         if (method === 'DELETE' && pathname.startsWith('/sessions/')) {
-            if (pm.getStatus().state !== 'idle') {
+            if (pm.getStatus().state !== 'idle' || loginPreparation?.running) {
                 return sendJson(res, 409, {
-                    error: 'Cannot delete sessions while a bot run is active. Stop the run first.',
+                    error: '请等待任务或登录准备结束，再删除会话。',
                     code: 'RUN_ACTIVE'
                 })
             }
@@ -514,6 +582,7 @@ const requestHandler = async (req, res) => {
                 })
             }
 
+            loginPreparation?.invalidate(result.email)
             pm.note('info', `Deleted ${result.removed} stored session row(s) for ${result.email} via API.`)
             return sendJson(res, 200, { deleted: true, ...result })
         }
@@ -610,44 +679,32 @@ const requestHandler = async (req, res) => {
             return handleEventStream(req, res, url)
         }
 
-        // start
-        if (method === 'POST' && pathname === '/start') {
+        if (method === 'POST' && (pathname === '/start' || pathname === '/restart')) {
             const body = await readJsonObject(req)
-            const overrides = {}
-            let selectedAccount = null
-            let excludedAccounts = []
-            if (body.args != null) overrides.args = body.args
-            if (body.env != null) {
-                if (!ALLOW_ENV_OVERRIDES) {
-                    return sendJson(res, 403, {
-                        error: 'Per-request env overrides are disabled. Set API_ALLOW_ENV_OVERRIDES=true to enable.'
-                    })
-                }
-                overrides.env = body.env
+            const restart = pathname === '/restart'
+            if (loginPreparation && (body.args != null || body.env != null)) {
+                return sendJson(res, 400, { error: '登录准备模式使用已核验的运行配置。', code: 'BAD_REQUEST' })
             }
-            try {
-                if (body.accountIndex != null && body.excludedAccountIndexes != null) {
-                    return sendJson(res, 400, {
-                        error: '`accountIndex` and `excludedAccountIndexes` cannot be used together.',
-                        code: 'BAD_REQUEST'
-                    })
-                }
-                if (body.accountIndex != null) {
-                    const selection = buildSingleAccountEnv(body.accountIndex)
-                    overrides.env = { ...(overrides.env || {}), ...selection.env }
-                    selectedAccount = selection.account
-                } else if (body.excludedAccountIndexes != null) {
-                    const selection = buildExcludedAccountsEnv(body.excludedAccountIndexes)
-                    overrides.env = { ...(overrides.env || {}), ...selection.env }
-                    excludedAccounts = selection.excludedAccounts
-                }
-                const info = pm.start(overrides)
-                return sendJson(res, 202, { started: true, selectedAccount, excludedAccounts, ...info })
-            } catch (err) {
-                if (err.code === 'ALREADY_RUNNING') return sendJson(res, 409, { error: err.message, code: err.code })
-                if (err.code === 'BAD_REQUEST') return sendJson(res, 400, { error: err.message, code: err.code })
-                return sendJson(res, 500, { error: err.message })
+            if (body.env != null && !ALLOW_ENV_OVERRIDES) {
+                return sendJson(res, 403, {
+                    error: 'Per-request env overrides are disabled. Set API_ALLOW_ENV_OVERRIDES=true to enable.'
+                })
             }
+            const { env, selectedAccount, excludedAccounts, includedAccounts } = selectRunAccounts(body)
+            const overrides = {
+                args: body.args,
+                env: env ? { ...body.env, ...env } : body.env,
+                ...(restart ? { force: readForce(body) } : {})
+            }
+            const assertReady = () => loginPreparation?.assertReady(includedAccounts)
+            assertReady()
+            const info = restart ? await pm.restart(overrides, assertReady) : pm.start(overrides)
+            return sendJson(res, 202, {
+                [restart ? 'restarted' : 'started']: true,
+                selectedAccount,
+                excludedAccounts,
+                ...info
+            })
         }
 
         // kill proc
@@ -660,45 +717,6 @@ const requestHandler = async (req, res) => {
                 return sendJson(res, 202, { stopping: true, force })
             } catch (err) {
                 if (err.code === 'NOT_RUNNING') return sendJson(res, 409, { error: err.message, code: err.code })
-                return sendJson(res, 500, { error: err.message })
-            }
-        }
-
-        // restart
-        if (method === 'POST' && pathname === '/restart') {
-            const body = await readJsonObject(req)
-            const overrides = { force: readForce(body) }
-            let selectedAccount = null
-            let excludedAccounts = []
-            if (body.args != null) overrides.args = body.args
-            if (body.env != null) {
-                if (!ALLOW_ENV_OVERRIDES) {
-                    return sendJson(res, 403, {
-                        error: 'Per-request env overrides are disabled. Set API_ALLOW_ENV_OVERRIDES=true to enable.'
-                    })
-                }
-                overrides.env = body.env
-            }
-            try {
-                if (body.accountIndex != null && body.excludedAccountIndexes != null) {
-                    return sendJson(res, 400, {
-                        error: '`accountIndex` and `excludedAccountIndexes` cannot be used together.',
-                        code: 'BAD_REQUEST'
-                    })
-                }
-                if (body.accountIndex != null) {
-                    const selection = buildSingleAccountEnv(body.accountIndex)
-                    overrides.env = { ...(overrides.env || {}), ...selection.env }
-                    selectedAccount = selection.account
-                } else if (body.excludedAccountIndexes != null) {
-                    const selection = buildExcludedAccountsEnv(body.excludedAccountIndexes)
-                    overrides.env = { ...(overrides.env || {}), ...selection.env }
-                    excludedAccounts = selection.excludedAccounts
-                }
-                const info = await pm.restart(overrides)
-                return sendJson(res, 202, { restarted: true, selectedAccount, excludedAccounts, ...info })
-            } catch (err) {
-                if (err.code === 'BAD_REQUEST') return sendJson(res, 400, { error: err.message, code: err.code })
                 return sendJson(res, 500, { error: err.message })
             }
         }
@@ -751,6 +769,9 @@ const requestHandler = async (req, res) => {
 
         return sendJson(res, 404, { error: 'Not found', path: pathname })
     } catch (err) {
+        if (['LOGIN_NOT_READY', 'LOGIN_CONFLICT', 'ALREADY_RUNNING'].includes(err?.code)) {
+            return sendJson(res, 409, { error: err.message, code: err.code })
+        }
         if (err && (err.code === 'BAD_JSON' || err.code === 'BODY_TOO_LARGE' || err.code === 'BAD_REQUEST')) {
             return sendJson(res, 400, { error: err.message, code: err.code })
         }

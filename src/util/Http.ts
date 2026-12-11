@@ -167,13 +167,25 @@ async function send<T>(
     throw new Error('Request failed after maximum retries')
 }
 
+function isMicrosoftUrl(url: string): boolean {
+    const hostname = new URL(url).hostname
+    return ['microsoft.com', 'microsoftonline.com', 'live.com', 'bing.com', 'bingapis.com'].some(
+        domain => hostname === domain || hostname.endsWith(`.${domain}`)
+    )
+}
+
 class HttpClient {
     private instance: Impit
     private direct?: Impit
+    private microsoftProxy?: Impit
     private account: AccountProxy
     private defaultHeaders: Record<string, unknown>
 
-    constructor(account: AccountProxy, defaultHeaders: Record<string, unknown> = {}) {
+    constructor(
+        account: AccountProxy,
+        defaultHeaders: Record<string, unknown> = {},
+        private readonly requireConfiguredProxy = false
+    ) {
         this.account = account
         this.defaultHeaders = { ...defaultHeaders }
 
@@ -192,6 +204,16 @@ class HttpClient {
             headers: mergeRequestHeaders(this.defaultHeaders, config.headers)
         }
         const { url, init } = toInit(requestConfig)
+
+        if (this.requireConfiguredProxy && this.account.url && isMicrosoftUrl(url)) {
+            if (this.account.proxyHttp) return send<T>(this.instance, url, init, requestConfig)
+            this.microsoftProxy ??= new Impit({
+                browser: 'chrome',
+                proxyUrl: this.buildProxyUrl(this.account),
+                timeout: DEFAULT_TIMEOUT
+            })
+            return send<T>(this.microsoftProxy, url, init, requestConfig)
+        }
 
         if (!useProxy) {
             if (!this.direct) this.direct = new Impit({ browser: 'chrome', timeout: DEFAULT_TIMEOUT })

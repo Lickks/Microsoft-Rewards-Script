@@ -66,6 +66,7 @@ function buildRow({ config, local, histories, activities }) {
         hasTotp: config ? Boolean(config.hasTotp) : null,
         hasRecoveryEmail: config ? Boolean(config.hasRecoveryEmail) : null,
         proxy: config ? config.proxy : null,
+        login: config?.login ?? null,
 
         // stats the API derives from its own in-memory run history
         apiRuns: config ? (config.runs ?? 0) : 0,

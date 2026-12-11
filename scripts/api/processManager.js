@@ -23,6 +23,7 @@ export class ProcessManager extends EventEmitter {
         stopTimeoutMs = 15000,
         logBufferSize = 2000,
         historySize = 20,
+        loginEvents = false,
         name = 'microsoft-rewards-script',
         version = '0.0.0'
     }) {
@@ -35,6 +36,7 @@ export class ProcessManager extends EventEmitter {
         this.stopTimeoutMs = stopTimeoutMs
         this.logBufferSize = logBufferSize
         this.historySize = historySize
+        this.loginEvents = loginEvents
         this.name = name
         this.version = version
 
@@ -82,7 +84,7 @@ export class ProcessManager extends EventEmitter {
             child = spawn(this.command, args, {
                 cwd: this.cwd,
                 env,
-                stdio: ['ignore', 'pipe', 'pipe'],
+                stdio: this.loginEvents ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
                 detached: !IS_WIN, // own process group on POSIX so we can signal the whole tree
                 windowsHide: true
             })
@@ -98,6 +100,11 @@ export class ProcessManager extends EventEmitter {
         this.child = child
         this.pid = child.pid ?? null
 
+        if (this.loginEvents) {
+            child.on('message', message => {
+                if (typeof message?.sessionExpired === 'string') this.emit('sessionExpired', message.sessionExpired)
+            })
+        }
         child.stdout?.on('data', d => this._ingest('stdout', d))
         child.stderr?.on('data', d => this._ingest('stderr', d))
 
@@ -154,11 +161,12 @@ export class ProcessManager extends EventEmitter {
         })
     }
 
-    async restart(overrides = {}) {
+    async restart(overrides = {}, beforeStart) {
         if (this.state !== 'idle') {
             await this.stop({ force: Boolean(overrides.force) }).catch(() => {})
         }
         await new Promise(r => setTimeout(r, 300))
+        beforeStart?.()
         return this.start(overrides)
     }
 

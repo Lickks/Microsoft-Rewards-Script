@@ -2159,3 +2159,27 @@ starting a second unusable instance.
 | `trigger.js`        | Routes Docker cron and `RUN_ON_START` executions through the local API.               |
 | `runCommand.js`     | Cross-platform resolution of the command used to launch the bot.                      |
 | `lib.js`            | Environment, project-root, logging, config-redaction, and argument helpers.           |
+
+## Docker 登录准备
+
+Docker 的 API 模式在启动任务前检查登录准备状态。单账号和批量启动、重启及定时触发使用同一个检查。HTTP 409 的 `LOGIN_NOT_READY` 表示需先从面板或 API 准备登录。检查通过的状态保留在控制 API 进程中，浏览器会话保留在现有 `sessions` 挂载中。重启或变更配置后重新检查登录。
+
+面板只转发准备请求，AI 直接调用执行服务。可在执行服务配置 `API_LOGIN_AGENT_TOKEN`，让 AI 用自己的 Bearer token 调用登录挑战接口。准备批次和启动任务继续使用 `API_TOKEN`。
+
+| 请求 | 用途 |
+| --- | --- |
+| `POST /login/prepare` | 准备账号登录。请求体与 `/start` 的账号选择相同，支持 `accountIndex` 或 `excludedAccountIndexes`，空对象选择全部。 |
+| `GET /login/challenge` | 在 `preparing` 为真时轮询。出现 `challenge` 后读取 `id`、`accountIndex`、`email`、`platform` 与 `expiresAt`。 |
+| `POST /login/challenge/:id` | 对当前挑战执行下述操作。 |
+| `GET /accounts` | 查看各账号的 `login.state`，以及可用的 `login.platform`、`login.reason` 和 `login.network`。 |
+
+挑战操作的 JSON 请求体如下。坐标基于 `view` 返回的 PNG 原始尺寸。验证码由已有 AI 流程取得，使用 `text` 在微软当前输入框中填入。每次只处理一个登录窗口。某账号需要分别登录移动端和桌面端时，会产生两个挑战。
+
+| 请求体 | 用途 |
+| --- | --- |
+| `{"action":"view"}` | 获取当前页面的 `host`、`viewport` 和 Base64 PNG `image`。 |
+| `{"action":"click","x":120,"y":280}` | 点击页面坐标。 |
+| `{"action":"text","text":"<输入内容>"}` | 在已聚焦的页面输入框输入内容。 |
+| `{"action":"key","key":"Enter"}` | 发送按键。支持 Enter、Tab、Shift+Tab、Backspace、Escape、Control+a 和 ArrowDown。 |
+| `{"action":"verify"}` | 通过微软账号页和 Rewards 会员会话检查后保存。返回 409 时，继续检查登录页面。 |
+| `{"action":"cancel"}` | 结束该账号的当前登录尝试。 |

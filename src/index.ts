@@ -21,6 +21,8 @@ import { normalizeCountry, resolveAccountLocale } from './util/Locale'
 import type { AccountLocale } from './util/Locale'
 import { configureHumanize, shouldSkipRunToday, waitForQuietHours, markRunSucceeded } from './util/Humanize'
 
+import { URLs } from './constants/urls'
+import { PREPARED_SESSION_REQUIRED } from './browser/auth/PreparedSession'
 import { Login } from './browser/auth/Login'
 import Activities from './functions/Activities'
 import { SearchManager } from './functions/activities/search/SearchManager'
@@ -143,7 +145,7 @@ export class MicrosoftRewardsBot {
 
     public http!: HttpClient
 
-    constructor() {
+    constructor(config = loadConfig()) {
         this.userData = {
             userName: '',
             geoLocale: 'US',
@@ -164,7 +166,7 @@ export class MicrosoftRewardsBot {
             utils: new BrowserUtils(this),
             react: new ReactFunc(this)
         }
-        this.config = loadConfig()
+        this.config = config
         this.activeWorkers = this.config.clusters
         this.exitedWorkers = []
     }
@@ -333,6 +335,9 @@ export class MicrosoftRewardsBot {
             worker.send?.({ chunk, runStartTime })
 
             worker.on('message', (msg: { __ipcLog?: IpcLog; __stats?: AccountStats[] }) => {
+                if ('sessionExpired' in msg && typeof msg.sessionExpired === 'string' && process.connected) {
+                    process.send?.({ sessionExpired: msg.sessionExpired })
+                }
                 if (msg.__stats) {
                     allAccountStats.push(...msg.__stats)
                 }
@@ -565,9 +570,11 @@ export class MicrosoftRewardsBot {
                     }`
                 )
 
-                this.http = new HttpClient(account.proxy, {
-                    'Accept-Language': this.accountLocale.acceptLanguage
-                })
+                this.http = new HttpClient(
+                    account.proxy,
+                    { 'Accept-Language': this.accountLocale.acceptLanguage },
+                    process.env.REWARDS_PREPARED_LOGIN === 'true'
+                )
 
                 let flowError: string | undefined
                 const result: AccountRunResult | undefined = await pointHistoryContext
@@ -707,18 +714,52 @@ export class MicrosoftRewardsBot {
         await this.utils.wait(delayMs)
     }
 
+    needsDesktopLogin(): boolean {
+        const { workers, experimental } = this.config
+        return workers.doPunchCards || workers.doVisualSearch || (workers.doDesktopSearch && !experimental.apiSearch)
+    }
+
+    async openLoginPage(account: Account, isMobile: boolean): Promise<Page> {
+        this.accountLocale = resolveAccountLocale(
+            account,
+            account.geoLocale === 'auto' ? loadResolvedRegion(this.config.sessionPath, account.email) : undefined
+        )
+        const { context } = await executionContext.run({ isMobile, account }, () =>
+            this.browserFactory.createBrowser(account)
+        )
+        try {
+            return await context.newPage()
+        } catch (error) {
+            await this.browser.func.closeBrowser(context, account.email, false)
+            throw error
+        }
+    }
+
+    async verifyLoginHttp(account: Account): Promise<void> {
+        const http = new HttpClient(account.proxy, {}, true)
+        await http.request({
+            url: URLs.rewards.userLogin,
+            method: 'GET',
+            timeout: 15000,
+            retries: 0,
+            responseType: 'text'
+        })
+    }
+
     async createDesktopSession(account: Account): Promise<BrowserSession> {
         const session = await this.browserFactory.createBrowser(account)
-        this.mainDesktopPage = await session.context.newPage()
-        this.fingerprintDesktop = session.fingerprint
-
-        this.logger.info(this.isMobile, 'BROWSER', `桌面浏览器已启动 | ${account.email}`)
-
-        await this.login.login(this.mainDesktopPage, account)
-        await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
-        this.cookies.desktop = await session.context.cookies()
-
-        return session
+        try {
+            this.mainDesktopPage = await session.context.newPage()
+            this.fingerprintDesktop = session.fingerprint
+            this.logger.info(this.isMobile, 'BROWSER', `桌面浏览器已启动 | ${account.email}`)
+            await this.login.login(this.mainDesktopPage, account)
+            await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
+            this.cookies.desktop = await session.context.cookies()
+            return session
+        } catch (error) {
+            await this.browser.func.closeBrowser(session.context, account.email, false)
+            throw error
+        }
     }
 
     async Main(account: Account): Promise<AccountRunResult> {
@@ -753,6 +794,7 @@ export class MicrosoftRewardsBot {
             }
         }
 
+        let mobileLoginComplete = false
         let mobileSession: BrowserSession | null = null
         let desktopSession: BrowserSession | null = null
         const edgeBrowsingController = new AbortController()
@@ -765,8 +807,8 @@ export class MicrosoftRewardsBot {
             mobileSession = null
 
             await executionContext.run({ isMobile: true, account }, async () => {
-                await this.browser.func.checkpointActiveSession('PRE-BROWSER-CLOSE')
-                await this.browser.func.closeBrowser(session.context, accountEmail)
+                if (mobileLoginComplete) await this.browser.func.checkpointActiveSession('PRE-BROWSER-CLOSE')
+                await this.browser.func.closeBrowser(session.context, accountEmail, mobileLoginComplete)
             })
         }
 
@@ -790,6 +832,7 @@ export class MicrosoftRewardsBot {
                 this.logger.info('main', 'BROWSER', `移动浏览器已启动 | ${accountEmail}`)
 
                 await this.login.login(this.mainMobilePage, account)
+                mobileLoginComplete = true
                 this.recordPointBalance(this.reactSnapshot?.account.availablePoints)
 
                 if (needsAppAccessToken) {
@@ -813,11 +856,7 @@ export class MicrosoftRewardsBot {
                 // 挪到运行开头（紧跟移动端批准之后）；后续桌面阶段从 SQLite 恢复会话，不再触发批准
                 // 预热失败（如批准超时无人处理）时置位，后续桌面阶段整体跳过，移动端任务照常跑完
                 let desktopPrewarmFailed = false
-                const prewarmDesktop =
-                    this.config.prewarmDesktopLogin &&
-                    (this.config.workers.doPunchCards ||
-                        this.config.workers.doVisualSearch ||
-                        (this.config.workers.doDesktopSearch && !apiSearch))
+                const prewarmDesktop = this.config.prewarmDesktopLogin && this.needsDesktopLogin()
 
                 if (prewarmDesktop) {
                     try {
@@ -827,6 +866,7 @@ export class MicrosoftRewardsBot {
                         await closeDesktopSession()
                         this.logger.info('main', 'FLOW', '桌面会话预热完成 | 后续桌面阶段将直接复用已保存会话')
                     } catch (error) {
+                        if (error instanceof Error && error.message === PREPARED_SESSION_REQUIRED) throw error
                         desktopPrewarmFailed = true
                         this.logger.warn(
                             'main',
