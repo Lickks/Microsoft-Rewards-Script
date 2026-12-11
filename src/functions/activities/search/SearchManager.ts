@@ -21,6 +21,10 @@ export class SearchManager {
     async getSearchPoints(): Promise<SearchPlan> {
         const counters = await this.progress.getCounters()
         const quotas = this.progress.calculateQuotas(counters)
+        if (this.bot.isMobile && this.bot.config.workers.doMobileSearch && !quotas.mobile.known) {
+            const refreshed = await this.progress.getCounters()
+            quotas.mobile = this.progress.calculateQuota(refreshed.mobileSearch ?? [])
+        }
         const mobileMissing = quotas.mobile.remaining
         const desktopQuota = this.progress.calculateQuota(counters.pcSearch)
         const desktopMissing = desktopQuota.remaining

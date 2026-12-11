@@ -16,6 +16,8 @@ import type { AppEarnablePoints, BrowserEarnablePoints } from '../interface/Poin
 import type { AppDashboardData } from '../interface/AppDashBoardData'
 import { detectFlyoutBotWarning, mapFlyoutToDashboard, type RewardsFlyoutData } from './FlyoutDashboard'
 
+class DashboardProfileMismatch extends Error {}
+
 export default class BrowserFunc {
     private bot: MicrosoftRewardsBot
 
@@ -24,18 +26,22 @@ export default class BrowserFunc {
     private flyoutFallbackPlatforms = new Set<boolean>()
 
     private dashboardProfileId: string | undefined
+    private dashboardProfileSource = ''
 
     resetDashboardContext(): void {
         this.flyoutFallbackPlatforms.clear()
         this.dashboardProfileId = undefined
     }
 
-    private verifyDashboardProfile(data: DashboardData): void {
+    private verifyDashboardProfile(data: DashboardData, source: string): void {
         const id = data.profile?.ruid || data.dashboard.userProfile?.ruid
         if (!id) return
         if (this.dashboardProfileId && this.dashboardProfileId !== id) {
-            throw new Error('仪表板返回的账号标识与本轮登录账号不一致')
+            throw new DashboardProfileMismatch(
+                `仪表板返回的账号标识与本轮登录账号不一致 | 首次来源=${this.dashboardProfileSource} | 本次来源=${source}`
+            )
         }
+        if (!this.dashboardProfileId) this.dashboardProfileSource = source
         this.dashboardProfileId = id
     }
 
@@ -67,10 +73,9 @@ export default class BrowserFunc {
                         retries: 0
                     })
 
-                    await this.applyResponseCookies(URLs.rewards.userInfoApi, response.headers['set-cookie'])
-
                     if (response.data?.dashboard) {
-                        this.verifyDashboardProfile(response.data)
+                        this.verifyDashboardProfile(response.data, this.bot.isMobile ? '移动端主接口' : '桌面端主接口')
+                        await this.applyResponseCookies(URLs.rewards.userInfoApi, response.headers['set-cookie'])
                         const balance = response.data.dashboard.userStatus?.availablePoints
                         if (requireBalance && (!Number.isSafeInteger(balance) || balance < 0))
                             throw new Error('Dashboard response did not include a valid points balance')
@@ -100,7 +105,18 @@ export default class BrowserFunc {
             )
         }
 
-        return await this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
+        try {
+            return await this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
+        } catch (error) {
+            if (error instanceof DashboardProfileMismatch && !cookies) {
+                if (!(await this.synchronizeActiveBrowserCookies('DASHBOARD-PROFILE-RECHECK'))) throw error
+            } else if (/EAI_AGAIN|Temporary failure in name resolution/i.test(this.errorMessage(error))) {
+                await new Promise(resolve => setTimeout(resolve, 1000))
+            } else {
+                throw error
+            }
+            return this.getFlyoutDashboardData(cookies, fingerprintHeaders, requireBalance)
+        }
     }
 
     private async getFlyoutDashboardData(
@@ -122,8 +138,6 @@ export default class BrowserFunc {
                 retries: 0
             })
 
-            await this.applyResponseCookies(URLs.bing.rewardsFlyoutUserInfo, response.headers['set-cookie'])
-
             const detection = detectFlyoutBotWarning(response.data)
             this.bot.logger.warn(
                 this.bot.isMobile,
@@ -131,7 +145,8 @@ export default class BrowserFunc {
                 `使用 Bing flyout 部分仪表板 | 疑似受限=${detection.likelyLimited} | bot标记=${detection.hasBotProfileMarkers} | 活动折叠=${detection.hasCollapsedActivities}`
             )
             const mappedDashboard = mapFlyoutToDashboard(response.data)
-            this.verifyDashboardProfile(mappedDashboard)
+            this.verifyDashboardProfile(mappedDashboard, this.bot.isMobile ? '移动端 flyout' : '桌面端 flyout')
+            await this.applyResponseCookies(URLs.bing.rewardsFlyoutUserInfo, response.headers['set-cookie'])
             const balances = [
                 response.data.flyoutResult?.userStatus?.availablePoints,
                 response.data.userInfo?.balance
