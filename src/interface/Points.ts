@@ -7,7 +7,7 @@ export interface BrowserEarnablePoints {
 }
 
 export interface AppEarnablePoints {
-    readToEarn: number
+    readToEarn: number | null
     checkIn: number | null
     totalEarnablePoints: number | null
 }

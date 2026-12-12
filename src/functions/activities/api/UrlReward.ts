@@ -57,6 +57,7 @@ export class UrlReward extends BaseActivity {
             `开始处理 UrlReward | offerId=${offerId} | geo=${this.bot.userData.geoLocale} | currentBalance=${oldBalance}`
         )
 
+        let clickedRewardCard = false
         try {
             this.markExecuted()
             const { status, acknowledged, availablePoints } = await this.bot.browser.func.reportServerAction(
@@ -77,16 +78,31 @@ export class UrlReward extends BaseActivity {
                 }
             )
 
-            if (!acknowledged) {
+            let newBalance =
+                (acknowledged ? availablePoints : undefined) ?? (await this.bot.browser.func.getCurrentPoints())
+
+            if (!acknowledged && newBalance <= oldBalance) {
                 this.bot.logger.warn(
                     this.bot.isMobile,
                     'URL-REWARD',
                     `UrlReward 请求未被确认 | offerId=${offerId} | status=${status}`
                 )
-                if (await this.retryAfterRequestFailure(promotion, allowSessionRepair)) return
+                clickedRewardCard = await this.bot.browser.func.clickRewardCard(
+                    live.title || promotion.title,
+                    live.destination || promotion.destinationUrl
+                )
+                if (clickedRewardCard) {
+                    this.bot.logger.info(
+                        this.bot.isMobile,
+                        'URL-REWARD',
+                        `已在 Rewards 网页点击活动卡片 | offerId=${offerId}`
+                    )
+                    newBalance = await this.bot.browser.func.getCurrentPoints()
+                } else if (await this.retryAfterRequestFailure(promotion, allowSessionRepair)) {
+                    return
+                }
             }
 
-            const newBalance = availablePoints ?? (await this.bot.browser.func.getCurrentPoints())
             const gainedPoints = newBalance - oldBalance
 
             this.bot.logger.debug(
@@ -126,7 +142,7 @@ export class UrlReward extends BaseActivity {
                 'URL-REWARD',
                 `doUrlReward 出错 | offerId=${offerId} | message=${error instanceof Error ? error.message : String(error)}`
             )
-            await this.retryAfterRequestFailure(promotion, allowSessionRepair)
+            if (!clickedRewardCard) await this.retryAfterRequestFailure(promotion, allowSessionRepair)
         }
     }
 

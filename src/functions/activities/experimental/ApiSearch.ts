@@ -144,11 +144,11 @@ export class ApiSearch extends BaseActivity {
                     break
                 }
 
-                await this.bot.utils.wait(
-                    this.bot.utils.randomDelay(
-                        this.bot.config.searchSettings.searchDelay.min,
-                        this.bot.config.searchSettings.searchDelay.max
-                    )
+                await this.waitWithProgress(
+                    this.bot.config.searchSettings.searchDelay,
+                    isMobile,
+                    'SEARCH-BING',
+                    '正在等待下一次搜索'
                 )
             }
 
@@ -226,11 +226,11 @@ export class ApiSearch extends BaseActivity {
                     )
                 }
 
-                await this.bot.utils.wait(
-                    this.bot.utils.randomDelay(
-                        this.bot.config.searchSettings.searchDelay.min,
-                        this.bot.config.searchSettings.searchDelay.max
-                    )
+                await this.waitWithProgress(
+                    this.bot.config.searchSettings.searchDelay,
+                    isMobile,
+                    tracker.context,
+                    '正在等待下一次搜索'
                 )
             }
         } catch (error) {

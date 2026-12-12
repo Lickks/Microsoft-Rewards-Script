@@ -5,21 +5,34 @@ import { getReadToEarnArticleLimit } from '../../../util/Humanize'
 import { randomBytes } from 'crypto'
 import { BaseActivity } from '../BaseActivity'
 
+export const READ_TO_EARN_OFFER_ID = 'ENUS_readarticle3_30points'
+const POINTS_PER_ARTICLE = 3
+
 export class ReadToEarn extends BaseActivity {
-    public async doReadToEarn() {
+    public async doReadToEarn(remainingPoints: number | null = null) {
         if (!this.bot.accessToken) {
             this.bot.logger.warn(this.bot.isMobile, 'READ-TO-EARN', '跳过：应用访问令牌不可用，此活动需要它！')
             return
         }
 
-        const delayMin = this.bot.config.searchSettings.readDelay.min
-        const delayMax = this.bot.config.searchSettings.readDelay.max
+        if (remainingPoints === 0) {
+            this.bot.logger.info(this.bot.isMobile, 'READ-TO-EARN', '今日阅读任务已完成，跳过重复阅读')
+            return
+        }
+
+        const articleLimit = getReadToEarnArticleLimit(10)
+        const articleCount =
+            remainingPoints === null
+                ? articleLimit
+                : Math.min(articleLimit, Math.ceil(remainingPoints / POINTS_PER_ARTICLE))
+        const readDelay = this.bot.config.searchSettings.readDelay
+        const { min: delayMin, max: delayMax } = readDelay
         const startBalance = Number(this.bot.userData.currentPoints ?? 0)
 
         this.bot.logger.info(
             this.bot.isMobile,
             'READ-TO-EARN',
-            `开始读文赚积分 | geo=${this.bot.userData.geoLocale} | delayRange=${delayMin}-${delayMax} | currentBalance=${startBalance}`
+            `开始读文赚积分 | remainingPoints=${remainingPoints ?? '未知'} | articleLimit=${articleCount} | geo=${this.bot.userData.geoLocale} | delayRange=${delayMin}-${delayMax} | currentBalance=${startBalance}`
         )
         this.markExecuted()
 
@@ -29,12 +42,11 @@ export class ReadToEarn extends BaseActivity {
                 id: '1',
                 type: 101,
                 attributes: {
-                    offerid: 'ENUS_readarticle3_30points'
+                    offerid: READ_TO_EARN_OFFER_ID
                 },
                 country: this.bot.userData.geoLocale
             }
 
-            const articleCount = getReadToEarnArticleLimit(10)
             let totalGained = 0
             let articlesRead = 0
             let oldBalance = startBalance
@@ -108,7 +120,7 @@ export class ReadToEarn extends BaseActivity {
                 )
 
                 if (i < articleCount - 1) {
-                    await this.bot.utils.wait(this.bot.utils.randomDelay(delayMin, delayMax))
+                    await this.waitWithProgress(readDelay, this.bot.isMobile, 'READ-TO-EARN', '正在等待阅读下一篇文章')
                 }
             }
 

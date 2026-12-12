@@ -2,8 +2,10 @@ const assert = require('node:assert/strict')
 const test = require('node:test')
 
 require('../../node_modules/ts-node/register/transpile-only.js')
+const BrowserFunc = require('../../src/browser/BrowserFunc.ts').default
 const Activities = require('../../src/functions/Activities.ts').default
 const { PromotionActivityRunner } = require('../../src/functions/activities/rewards/PromotionActivityRunner.ts')
+const { Search } = require('../../src/functions/activities/search/BrowserSearch.ts')
 const {
     stages,
     postWaitStages,
@@ -31,6 +33,45 @@ function setQuests(bot, parents, children) {
     bot.browser.react.questRouterStateTree = () => 'offline-router-state'
     if (parents === null) bot.browser.func.getRewardsPageHtml = async () => null
     bot.activities.doClaimReward = new Activities(bot).doClaimReward
+}
+
+for (const [initialBalance, balanceAfterClick, expectedClicks] of [
+    [100, 110, 1],
+    [100, 100, 1],
+    [110, 110, 0]
+]) {
+    test(`unacknowledged URL reward verifies the balance before a browser click (${initialBalance}, ${balanceAfterClick})`, async t => {
+        const { bot } = createActivityBot(t)
+        const offer = promotion({ title: 'Dashboard offer', destinationUrl: 'https://www.bing.com/search?q=offer' })
+        let balance = initialBalance
+        bot.nextActions.reportActivity = 'offline-action'
+        bot.browser.react.pageRouterStateTree = () => 'offline-router-state'
+        bot.browser.func.ensureOffer = async () => ({ reportable: true, hash: 'offline-hash', points: 10 })
+        bot.browser.func.reportServerAction.mock.mockImplementation(async () => ({
+            status: 200,
+            acknowledged: false,
+            availablePoints: 100
+        }))
+        bot.browser.func.getCurrentPoints.mock.mockImplementation(async () => balance)
+        bot.browser.func.clickRewardCard = t.mock.fn(async () => {
+            balance = balanceAfterClick
+            return true
+        })
+        bot.refreshCurrentRewardsContext = t.mock.fn(async () => true)
+
+        assert.equal(await new Activities(bot).doUrlReward(offer), true)
+        assert.equal(bot.browser.func.reportServerAction.mock.callCount(), 1)
+        assert.equal(bot.browser.func.clickRewardCard.mock.callCount(), expectedClicks)
+        if (expectedClicks) {
+            assert.deepEqual(bot.browser.func.clickRewardCard.mock.calls[0].arguments, [
+                offer.title,
+                offer.destinationUrl
+            ])
+        }
+        assert.equal(bot.refreshCurrentRewardsContext.mock.callCount(), 0)
+        assert.equal(bot.userData.currentPoints, balanceAfterClick)
+        assert.equal(bot.userData.gainedPoints, balanceAfterClick - 100)
+    })
 }
 
 for (const [name, items, expected] of [
@@ -158,6 +199,107 @@ for (const available of [false, true]) {
         bot.accessToken = available ? 'offline-token' : ''
         assert.equal(await new Activities(bot).doReadToEarn(), available)
         assert.equal(bot.http.request.mock.callCount(), available ? 1 : 0)
+    })
+}
+
+test('the browser search wait logs every two minutes and stops when the configured delay ends', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+    const { bot } = createActivityBot(t)
+    const searchDelay = 5 * 60_000
+    bot.config.searchSettings.searchDelay = { min: searchDelay, max: searchDelay }
+    bot.logger.progress = t.mock.fn()
+    bot.browser.utils = { ghostClick: async () => {} }
+    const page = {
+        locator: () => ({ waitFor: async () => {}, fill: async () => {} }),
+        evaluate: async () => {},
+        keyboard: { press: async () => {}, type: async () => {} }
+    }
+    let startWait
+    const waitStarted = new Promise(resolve => {
+        startWait = resolve
+    })
+    bot.utils.wait.mock.mockImplementation(async duration => {
+        if (duration !== searchDelay) return
+        startWait()
+        await new Promise(resolve => setTimeout(resolve, duration))
+    })
+
+    const search = new Search(bot).bingSearch(page, 'offline-query', true, 'SEARCH-BING')
+    await waitStarted
+    t.mock.timers.tick(119_999)
+    assert.equal(bot.logger.progress.mock.callCount(), 0)
+    t.mock.timers.tick(1)
+    assert.equal(bot.logger.progress.mock.callCount(), 1)
+    assert.deepEqual(bot.logger.progress.mock.calls[0].arguments, [true, 'SEARCH-BING', '正在等待下一次搜索'])
+    t.mock.timers.tick(120_000)
+    assert.equal(bot.logger.progress.mock.callCount(), 2)
+
+    t.mock.timers.tick(60_000)
+    await search
+    t.mock.timers.tick(120_000)
+    assert.equal(bot.logger.progress.mock.callCount(), 2)
+})
+
+for (const [label, attributes, remaining] of [
+    ['marked complete', { complete: 'True' }, 0],
+    ['empty progress', { pointmax: '30', pointprogress: '' }, null],
+    ['malformed progress', { pointmax: '30', pointprogress: '30 invalid' }, null],
+    ['missing promotion', null, null]
+]) {
+    test(`App reading quota: ${label}`, async t => {
+        const { bot } = createActivityBot(t)
+        const promotions = attributes ? [{ attributes: { offerid: 'ENUS_readarticle3_30points', ...attributes } }] : []
+        bot.http.request.mock.mockImplementation(async () => ({ data: { response: { promotions } } }))
+
+        assert.equal((await new BrowserFunc(bot).getAppEarnablePoints()).readToEarn, remaining)
+    })
+}
+
+for (const mode of ['browser', 'full-api']) {
+    test(`${mode}: reading resumes from the remaining quota and skips after completion on restart`, async t => {
+        let progress = 24
+        let balance = 100
+        const createRun = () => {
+            const { bot, dashboard } = createFlowBot(t, mode)
+            dashboard.dashboard.userStatus.availablePoints = balance
+            const browser = new BrowserFunc(bot)
+            bot.browser.func.getAppEarnablePoints = () => browser.getAppEarnablePoints()
+            bot.activities.doReadToEarn = new Activities(bot).doReadToEarn
+            bot.http.request.mock.mockImplementation(async request => {
+                if (request.method === 'GET') {
+                    const attributes = {
+                        offerid: 'ENUS_readarticle3_30points',
+                        type: 'msnreadearn',
+                        pointmax: '30',
+                        pointprogress: String(progress)
+                    }
+                    return { status: 200, data: { response: { promotions: [{ attributes }] } } }
+                }
+                progress += 3
+                balance += 3
+                return { status: 200, data: { response: { balance } } }
+            })
+            return bot
+        }
+        const resumed = createRun()
+        await resumed.Main(account)
+        assert.deepEqual(
+            resumed.http.request.mock.calls.map(call => call.arguments[0].method),
+            ['GET', 'POST', 'POST']
+        )
+        assert.deepEqual(
+            resumed.utils.wait.mock.calls.map(call => call.arguments[0]),
+            [1000, 60000]
+        )
+        assert.equal(progress, 30)
+
+        const restarted = createRun()
+        await restarted.Main(account)
+        assert.deepEqual(
+            restarted.http.request.mock.calls.map(call => call.arguments[0].method),
+            ['GET']
+        )
+        assert.equal(restarted.utils.wait.mock.callCount(), 0)
     })
 }
 

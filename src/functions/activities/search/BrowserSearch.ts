@@ -115,7 +115,7 @@ export class Search extends BaseActivity {
                 }
 
                 await this.bot.browser.func.synchronizeActiveBrowserCookies('SEARCH-COOKIE-SEED', true)
-                await this.bingSearch(page, query, isMobile)
+                await this.bingSearch(page, query, isMobile, tracker.context)
                 stats.performed++
 
                 await this.bot.browser.func.synchronizeActiveBrowserCookies('SEARCH-COOKIE-CAPTURE')
@@ -149,7 +149,7 @@ export class Search extends BaseActivity {
             return stats
         }
     }
-    private async bingSearch(page: Page, query: string, isMobile: boolean): Promise<void> {
+    private async bingSearch(page: Page, query: string, isMobile: boolean, context: string): Promise<void> {
         this.searchCount++
 
         if (this.searchCount % REFRESH_EVERY === 0) {
@@ -183,11 +183,11 @@ export class Search extends BaseActivity {
                     await this.clickRandomLink(page, isMobile)
                 }
 
-                await this.bot.utils.wait(
-                    this.bot.utils.randomDelay(
-                        this.bot.config.searchSettings.searchDelay.min,
-                        this.bot.config.searchSettings.searchDelay.max
-                    )
+                await this.waitWithProgress(
+                    this.bot.config.searchSettings.searchDelay,
+                    isMobile,
+                    context,
+                    '正在等待下一次搜索'
                 )
 
                 return
