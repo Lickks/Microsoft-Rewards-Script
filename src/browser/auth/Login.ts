@@ -861,7 +861,10 @@ export class Login {
         const rewardsHostname = rewardsLanding.hostname.toLowerCase()
         const loginRewardsSuccess = rewardsHostname === 'bing.com' || rewardsHostname.endsWith('.bing.com')
         if (process.env.REWARDS_PREPARED_LOGIN === 'true') {
-            if (!loginRewardsSuccess || !(await hasRewardsSession(page).catch(() => false))) {
+            const sessionVerified =
+                loginRewardsSuccess &&
+                (await hasRewardsSession(page, this.bot.config.browserChannel).catch(() => false))
+            if (!sessionVerified) {
                 if (process.connected) process.send?.({ sessionExpired: account.email })
                 throw new Error(PREPARED_SESSION_REQUIRED)
             }

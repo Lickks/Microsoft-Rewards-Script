@@ -1,17 +1,11 @@
-import type { Page } from 'patchright'
+import type { APIResponse, Page, Response } from 'patchright'
 import { URLs } from '../../constants/urls'
 import type { RewardsFlyoutData } from '../FlyoutDashboard'
 import type { DashboardData } from '../../interface/DashboardData'
 
 export const PREPARED_SESSION_REQUIRED = '会话失效或无法确认，请重新准备登录'
 
-async function readSessionResponse<T>(page: Page, url: string): Promise<T | null> {
-    const response = await page.request
-        .get(url, {
-            timeout: 15000,
-            headers: { Accept: 'application/json' }
-        })
-        .catch(() => null)
+async function readSessionResponse<T>(response: APIResponse | Response | null, url: string): Promise<T | null> {
     if (!response) return null
     try {
         if (!response.ok()) return null
@@ -24,19 +18,35 @@ async function readSessionResponse<T>(page: Page, url: string): Promise<T | null
         if (actual.origin !== expected.origin && !regionalFlyout) return null
         return (await response.json().catch(() => null)) as T | null
     } finally {
-        await response.dispose()
+        if ('dispose' in response) await response.dispose()
     }
 }
 
-export async function hasRewardsSession(page: Page): Promise<boolean> {
-    const data = await readSessionResponse<DashboardData>(page, URLs.rewards.userInfoApi)
-    const profile = data?.profile ?? data?.dashboard?.userProfile
-    const status = data?.dashboard?.userStatus
-    if (status?.isRewardsUser && !status.isMuidTrialUser && (profile?.ruid || profile?.attributes?.epuid)) return true
+export async function hasRewardsSession(page: Page, browserChannel?: string): Promise<boolean> {
+    // Obscura can receive a different sign-in result through Playwright's HTTP client.
+    const probe = browserChannel === 'obscura' ? await page.context().newPage() : null
+    async function read<T>(url: string): Promise<T | null> {
+        const request = probe
+            ? probe.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 })
+            : page.request.get(url, { timeout: 15000, headers: { Accept: 'application/json' } })
+        return readSessionResponse<T>(await request.catch(() => null), url)
+    }
 
-    const flyout = await readSessionResponse<RewardsFlyoutData>(page, URLs.bing.rewardsFlyoutUserInfo)
-    const user = flyout?.userInfo
-    return Boolean(!flyout?.isError && user?.isRewardsUser && (user.profile?.ruid || user.profile?.attributes?.epuid))
+    try {
+        const data = await read<DashboardData>(URLs.rewards.userInfoApi)
+        const profile = data?.profile ?? data?.dashboard?.userProfile
+        const status = data?.dashboard?.userStatus
+        if (status?.isRewardsUser && !status.isMuidTrialUser && (profile?.ruid || profile?.attributes?.epuid))
+            return true
+
+        const flyout = await read<RewardsFlyoutData>(URLs.bing.rewardsFlyoutUserInfo)
+        const user = flyout?.userInfo
+        return Boolean(
+            !flyout?.isError && user?.isRewardsUser && (user.profile?.ruid || user.profile?.attributes?.epuid)
+        )
+    } finally {
+        await probe?.close().catch(() => {})
+    }
 }
 
 export async function verifyAccountProfile(page: Page, email: string): Promise<boolean> {

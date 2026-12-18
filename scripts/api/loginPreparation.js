@@ -189,7 +189,7 @@ export class LoginPreparation {
         try {
             const response = await this.navigateLogin(page, account.index)
             if (response.host === 'login.live.com' || response.host === 'login.microsoftonline.com') return false
-            if (!(await hasRewardsSession(page))) {
+            if (!(await hasRewardsSession(page, bot.config.browserChannel))) {
                 const signInLink = page.locator('a[href*="/auth/login"]').first()
                 if (await signInLink.isVisible().catch(() => false)) return false
                 throw new Error('微软已响应，暂时无法确认会话。请稍后重新核验。')
@@ -262,8 +262,8 @@ export class LoginPreparation {
                 try {
                     const response = await probe.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
                     if (!response?.ok() || new URL(probe.url()).hostname !== 'rewards.bing.com') return false
-                    if (!(await hasRewardsSession(probe)) || !(await verifyAccountProfile(probe, account.email)))
-                        return false
+                    if (!(await hasRewardsSession(probe, bot.config.browserChannel))) return false
+                    if (!(await verifyAccountProfile(probe, account.email))) return false
                     const storage = await context.storageState()
                     if (isActive && !isActive()) return false
                     saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
