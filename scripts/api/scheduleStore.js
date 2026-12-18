@@ -52,6 +52,30 @@ export function scheduleFilePath(projectRoot) {
     return process.env.SCHEDULE_FILE || path.join(projectRoot, 'config', 'schedule.json')
 }
 
+function scheduleRunPath(projectRoot) {
+    return path.join(projectRoot, 'config', '.schedule-run.json')
+}
+
+export function readScheduleRun(projectRoot) {
+    try {
+        return JSON.parse(fs.readFileSync(scheduleRunPath(projectRoot), 'utf8'))
+    } catch {
+        return null
+    }
+}
+
+export function recordScheduleRun(projectRoot, lastTriggeredAt, lastResult, onlyPending = false) {
+    const current = readScheduleRun(projectRoot)
+    if (current?.lastTriggeredAt > lastTriggeredAt) return
+    if (onlyPending && (current?.lastTriggeredAt !== lastTriggeredAt || current.lastResult !== 'pending')) return
+
+    const file = scheduleRunPath(projectRoot)
+    const tmp = `${file}.${process.pid}.tmp`
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(tmp, JSON.stringify({ lastTriggeredAt, lastResult }), { mode: 0o600 })
+    fs.renameSync(tmp, file)
+}
+
 export function readSchedule(projectRoot) {
     const file = scheduleFilePath(projectRoot)
     if (fs.existsSync(file)) {

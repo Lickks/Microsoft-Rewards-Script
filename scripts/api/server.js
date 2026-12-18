@@ -17,7 +17,7 @@ import {
     diffConfig,
     syncMissingDefaults
 } from './configEditor.js'
-import { readSchedule, writeSchedule } from './scheduleStore.js'
+import { readSchedule, readScheduleRun, writeSchedule } from './scheduleStore.js'
 import { deleteStoredSessions, listStoredSessions } from './sessionStore.js'
 import { resolveRunCommand } from './runCommand.js'
 import {
@@ -126,7 +126,8 @@ const loginPreparation = PREPARED_LOGIN
               const config = loadConfigSafe(projectRoot)?.data
               return config ? crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex') : null
           },
-          sessionPath => listStoredSessions(projectRoot, sessionPath).sessions
+          sessionPath => listStoredSessions(projectRoot, sessionPath).sessions,
+          refreshLoginPreparation
       )
     : null
 
@@ -184,7 +185,21 @@ const pm = new ProcessManager({
     version: pkgVersion
 })
 
-if (loginPreparation) pm.on('sessionExpired', email => loginPreparation.invalidate(email))
+if (loginPreparation) {
+    pm.on('sessionExpired', email => loginPreparation.invalidate(email))
+    pm.on('exit', refreshLoginPreparation)
+}
+
+function refreshLoginPreparation() {
+    if (!TOKEN || !loginPreparation || loginPreparation.running || pm.getStatus().state !== 'idle') return
+    if (loginPreparation.revision === loginPreparation.configRevision()) return
+    try {
+        const accounts = loadAccounts()
+        if (accounts.length) loginPreparation.start(accounts)
+    } catch (error) {
+        log('WARN', '登录会话自动核验未启动，请检查配置后在面板重试。', error.message)
+    }
+}
 
 const startedAt = Date.now()
 
@@ -643,6 +658,7 @@ const requestHandler = async (req, res) => {
                         'info',
                         `config.json patched with ${result.addedKeys.length} missing key(s) via API /config/sync.`
                     )
+                    refreshLoginPreparation()
                 }
                 return sendJson(res, 200, { ...result, appliesOnNextRun: true })
             } catch (err) {
@@ -653,7 +669,11 @@ const requestHandler = async (req, res) => {
         // sched read
         if (method === 'GET' && pathname === '/schedule') {
             try {
-                return sendJson(res, 200, { ...readSchedule(projectRoot), writable: ALLOW_SCHEDULE_WRITE })
+                return sendJson(res, 200, {
+                    ...readSchedule(projectRoot),
+                    ...readScheduleRun(projectRoot),
+                    writable: ALLOW_SCHEDULE_WRITE
+                })
             } catch (err) {
                 return sendJson(res, 500, { error: err.message, code: err.code })
             }
@@ -676,7 +696,7 @@ const requestHandler = async (req, res) => {
                     'info',
                     `Schedule updated via API (${method}): ${updated.enabled ? `${updated.cron} (TZ ${updated.timezone})` : 'disabled'}.`
                 )
-                return sendJson(res, 200, { ...updated, writable: true })
+                return sendJson(res, 200, { ...updated, ...readScheduleRun(projectRoot), writable: true })
             } catch (err) {
                 const status = err.code === 'BAD_REQUEST' ? 400 : 500
                 return sendJson(res, status, { error: err.message, code: err.code })
@@ -759,6 +779,7 @@ const requestHandler = async (req, res) => {
             try {
                 const written = writeConfigAtomic(projectRoot, result.value ?? candidate)
                 pm.note('info', `config.json updated via API (${method}); applies on the next run.`)
+                refreshLoginPreparation()
                 return sendJson(res, 200, { ok: true, path: written, via: result.via, appliesOnNextRun: true })
             } catch (err) {
                 return sendJson(res, 500, {
@@ -905,14 +926,7 @@ server.listen(PORT, HOST, () => {
         version: pkgVersion,
         auth: Boolean(TOKEN)
     }
-    if (loginPreparation && TOKEN) {
-        try {
-            const accounts = loadAccounts()
-            if (accounts.length) loginPreparation.start(accounts)
-        } catch (error) {
-            log('WARN', '登录会话自动核验未启动，请检查配置后在面板重试。', error.message)
-        }
-    }
+    refreshLoginPreparation()
     process.stdout.write(`__API_READY__ ${JSON.stringify(ready)}\n`)
 })
 

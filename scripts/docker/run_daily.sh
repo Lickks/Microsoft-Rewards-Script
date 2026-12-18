@@ -19,6 +19,20 @@ export TZ="${TZ:-UTC}"
 cd /usr/src/microsoft-rewards-script
 
 LOCKFILE=/tmp/run_daily.lock
+unset REWARDS_CRON_TRIGGERED_AT
+if [ "${1:-}" = "--scheduled" ]; then
+    export REWARDS_CRON_TRIGGERED_AT
+    REWARDS_CRON_TRIGGERED_AT=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
+fi
+
+record_schedule_result() {
+    [ -n "${REWARDS_CRON_TRIGGERED_AT:-}" ] || return 0
+    node --input-type=module -e '
+        import { recordScheduleRun } from "./scripts/api/scheduleStore.js"
+        const [, result, onlyPending] = process.argv
+        recordScheduleRun(process.cwd(), process.env.REWARDS_CRON_TRIGGERED_AT, result, onlyPending === "true")
+    ' "$@" || echo "[run_daily.sh] 无法保存定时任务结果。"
+}
 
 is_positive_integer() {
     [[ "$1" =~ ^[1-9][0-9]*$ ]]
@@ -147,11 +161,21 @@ release_lock() {
     fi
 }
 
-# Always release the lock on exit, including interrupt/termination paths.
-trap release_lock EXIT
+finish() {
+    local status=$?
+    if [ "$status" -eq 0 ]; then
+        record_schedule_result 'completed' true
+    else
+        record_schedule_result 'failed: 请查看脚本容器日志。' true
+    fi
+    release_lock
+}
+
+trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+record_schedule_result pending
 echo "[$(date)] [run_daily.sh] Current process PID: $$"
 
 # Self-heal any broken or empty locks before proceeding
@@ -162,6 +186,7 @@ if acquire_lock; then
 else
     lock_status=$?
     [ "$lock_status" -eq 2 ] && exit 1
+    record_schedule_result 'skipped (a run was already in progress)' true
     exit 0
 fi
 

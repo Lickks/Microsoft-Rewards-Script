@@ -259,8 +259,10 @@ export function readConfig(projectRoot) {
 }
 
 export function writeConfigAtomic(projectRoot, cfg) {
-    const target = resolveConfigPath(projectRoot)
-    if (fs.existsSync(target)) {
+    const configPath = resolveConfigPath(projectRoot)
+    const exists = fs.existsSync(configPath)
+    const target = exists ? fs.realpathSync(configPath) : configPath
+    if (exists) {
         try {
             fs.copyFileSync(target, `${target}.bak`)
         } catch {
@@ -270,5 +272,5 @@ export function writeConfigAtomic(projectRoot, cfg) {
     const tmp = `${target}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2))
     fs.renameSync(tmp, target)
-    return target
+    return configPath
 }

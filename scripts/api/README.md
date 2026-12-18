@@ -1809,6 +1809,8 @@ Fields:
   not through this endpoint;
 - `source`: `env` for `CRON_SCHEDULE` or `override` for
   `config/schedule.json`;
+- `lastTriggeredAt` and `lastResult`: most recent Docker cron trigger and its
+  outcome, when a trigger has been recorded;
 - `writable`: whether `API_ALLOW_SCHEDULE_WRITE=true` is active.
 
 ### `PUT /schedule` and `PATCH /schedule`
@@ -2162,7 +2164,7 @@ starting a second unusable instance.
 
 ## Docker 登录准备
 
-Docker 的 API 模式在启动任务前检查登录准备状态。单账号和批量启动、重启及定时触发使用同一个检查。HTTP 409 的 `LOGIN_NOT_READY` 表示需先从面板或 API 准备登录。控制 API 启动后自动并发核验三个账号。浏览器会话保留在现有 `sessions` 挂载中。需要 AI 处理的账号在独立队列等待，同一时间只提供一个登录挑战。配置变更后可在面板重新核验。
+Docker 的 API 模式在启动任务前检查登录准备状态。单账号和批量启动、重启及定时触发使用同一个检查。HTTP 409 的 `LOGIN_NOT_READY` 表示所选账号尚未通过核验。控制 API 启动后及运行配置变更后自动核验，同时检查最多三个账号。浏览器会话保留在现有 `sessions` 挂载中。需要 AI 处理的账号在独立队列等待，同一时间只提供一个登录挑战。
 
 面板只转发准备请求，AI 直接调用执行服务。可在执行服务配置 `API_LOGIN_AGENT_TOKEN`，让 AI 用自己的 Bearer token 调用登录挑战接口。准备批次和启动任务继续使用 `API_TOKEN`。
 

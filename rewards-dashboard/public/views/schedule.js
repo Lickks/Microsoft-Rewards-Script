@@ -14,6 +14,8 @@ const TARGET_LABEL = {
 }
 
 const RESULT_LABELS = {
+    pending: '已触发，尚无运行结果',
+    completed: '脚本已结束，请查看运行记录',
     started: '已开始运行',
     'started after dashboard restart': '面板重启后已补跑',
     'skipped (a run was already in progress)': '已有任务在运行，已跳过',
@@ -128,15 +130,8 @@ function paint() {
             : '未安排'
         : '已停用'
 
-    if (target === 'local') {
-        U.$('#schedLast', rootEl).textContent = current.lastTriggeredAt
-            ? U.fmtDateTime(current.lastTriggeredAt)
-            : '\u2013'
-        U.$('#schedResult', rootEl).textContent = resultLabel(current.lastResult)
-    } else {
-        U.$('#schedLast', rootEl).textContent = '\u2013'
-        U.$('#schedResult', rootEl).textContent = '请在「运行记录」查看结果。'
-    }
+    U.$('#schedLast', rootEl).textContent = current.lastTriggeredAt ? U.fmtDateTime(current.lastTriggeredAt) : '\u2013'
+    U.$('#schedResult', rootEl).textContent = resultLabel(current.lastResult)
 
     const excluded = current.excludedAccountIndexes || []
     U.$('#schedExcluded', rootEl).textContent = excluded.length

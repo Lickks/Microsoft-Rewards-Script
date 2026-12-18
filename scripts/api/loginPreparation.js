@@ -29,9 +29,10 @@ function currentPage(context) {
 }
 
 export class LoginPreparation {
-    constructor(configRevision, readStoredSessions = () => []) {
+    constructor(configRevision, readStoredSessions = () => [], onIdle = () => {}) {
         this.configRevision = configRevision
         this.readStoredSessions = readStoredSessions
+        this.onIdle = onIdle
         this.accounts = new Map()
         this.challenge = null
         this.checking = false
@@ -117,6 +118,7 @@ export class LoginPreparation {
             )
         } finally {
             this.checking = false
+            if (!this.running) this.onIdle()
         }
     }
 
@@ -215,6 +217,7 @@ export class LoginPreparation {
             }
         } finally {
             this.signingIn = false
+            if (!this.running) this.onIdle()
         }
     }
 

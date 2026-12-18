@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { getProjectRoot } from './lib.js'
-import { readSchedule } from './scheduleStore.js'
+import { readSchedule, recordScheduleRun } from './scheduleStore.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = getProjectRoot(__dirname)
@@ -26,6 +26,16 @@ const POLL_MS = 15_000
 const STARTUP_ATTEMPTS = 30
 const STARTUP_DELAY_MS = 2_000
 const REQUEST_TIMEOUT_MS = 10_000
+
+function recordResult(result) {
+    const triggeredAt = process.env.REWARDS_CRON_TRIGGERED_AT
+    if (!triggeredAt) return
+    try {
+        recordScheduleRun(projectRoot, triggeredAt, result, true)
+    } catch {
+        console.warn('[trigger] 无法保存定时任务结果。')
+    }
+}
 
 function request(method, requestPath, body) {
     return new Promise((resolve, reject) => {
@@ -81,6 +91,7 @@ for (let i = 0; i < STARTUP_ATTEMPTS; i++) {
         }
         if (status === 401 || status === 403) {
             console.error('[trigger] API authentication failed. Ensure API_TOKEN matches the control API.')
+            recordResult('failed: 控制 API 认证失败。')
             process.exit(1)
         }
     } catch {
@@ -94,6 +105,7 @@ for (let i = 0; i < STARTUP_ATTEMPTS; i++) {
 
 if (!ready) {
     console.error(`[trigger] API server did not respond after ${STARTUP_ATTEMPTS} attempts. Is API_MODE=true?`)
+    recordResult('failed: 控制 API 未就绪。')
     process.exit(1)
 }
 
@@ -102,16 +114,19 @@ const { status, body } = await request('POST', '/start', buildStartBody())
 
 if (status === 409 && body?.code === 'LOGIN_NOT_READY') {
     console.error(`[trigger] ${body.error}`)
+    recordResult(`failed: ${body.error}`)
     process.exit(1)
 }
 
-if (status === 409) {
+if (status === 409 && body?.code === 'ALREADY_RUNNING') {
     console.log('[trigger] A run is already in progress (409 Conflict). Skipping.')
+    recordResult('skipped (the API already had a run active)')
     process.exit(0)
 }
 
 if (status !== 202) {
     console.error(`[trigger] POST /start failed (HTTP ${status}):`, JSON.stringify(body))
+    recordResult(`failed: 控制 API 拒绝启动（HTTP ${status}）。`)
     process.exit(1)
 }
 
@@ -127,9 +142,11 @@ while (Date.now() < deadline) {
             const exit = s.lastExit
             if (exit?.code === 0 && !exit?.signal && !exit?.error) {
                 console.log('[trigger] Run completed successfully.')
+                recordResult('completed')
                 process.exit(0)
             }
             console.error('[trigger] Run failed:', JSON.stringify(exit ?? { error: 'No exit status returned' }))
+            recordResult('failed: 脚本运行中止，请查看运行记录。')
             process.exit(1)
         }
     } catch {
@@ -138,6 +155,7 @@ while (Date.now() < deadline) {
 }
 
 console.error(`[trigger] Timed out after ${configuredTimeoutHours}h waiting for run to finish.`)
+recordResult(`failed: 脚本运行超过 ${configuredTimeoutHours} 小时。`)
 try {
     await request('POST', '/stop', { force: true })
     console.error('[trigger] Requested a forced stop for the timed-out run.')
