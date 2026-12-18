@@ -7,6 +7,7 @@ import { loadSession, saveFingerprint } from '../util/SessionStore'
 import { fingerprintMatchesLocale } from '../util/Locale'
 import { formatBrowserProxyServer } from '../util/Proxy'
 import { UserAgentManager } from './UserAgent'
+import { launchObscura } from './Obscura'
 import { URLs } from '../constants/urls'
 
 import type { Account } from '../interface/Account'
@@ -49,8 +50,9 @@ class Browser {
     }
 
     async createBrowser(account: Account): Promise<BrowserCreationResult> {
-        const headless = this.bot.config.headless
         const channel = this.bot.config.browserChannel ?? 'chromium'
+        const useObscura = channel === 'obscura'
+        const headless = useObscura || this.bot.config.headless
         // 真实 Edge 依赖系统安装；linux（docker）环境通常没有，回退内置补丁版 Chromium
         const useRealEdge = channel === 'msedge' && process.platform !== 'linux'
 
@@ -86,6 +88,10 @@ class Browser {
                 )
             }
 
+            if (useObscura && ignoreCertificateErrors) {
+                throw new Error('Obscura 不支持忽略代理证书错误，请使用受信任的代理证书或选择 Chromium。')
+            }
+
             if (channel === 'msedge' && !useRealEdge) {
                 this.bot.logger.warn(
                     this.bot.isMobile,
@@ -105,17 +111,21 @@ class Browser {
             this.bot.logger.info(
                 this.bot.isMobile,
                 'BROWSER',
-                useRealEdge
-                    ? `正在启动真实 Edge (channel=msedge) | headless=${headless} | platform=${process.platform} | proxy=${hasProxy ? 'yes' : 'no'} | tls=${ignoreCertificateErrors ? 'verification-disabled' : 'verified'}`
-                    : `正在启动内置的补丁版 Chromium (Edge UA) | headless=${headless} | platform=${process.platform} | proxy=${hasProxy ? 'yes' : 'no'} | tls=${ignoreCertificateErrors ? 'verification-disabled' : 'verified'} | sandbox=${sandboxDisabled ? 'disabled-root' : 'enabled'}`
+                useObscura
+                    ? `正在启动 Obscura | headless=true | proxy=${hasProxy ? 'yes' : 'no'}`
+                    : useRealEdge
+                      ? `正在启动真实 Edge (channel=msedge) | headless=${headless} | platform=${process.platform} | proxy=${hasProxy ? 'yes' : 'no'} | tls=${ignoreCertificateErrors ? 'verification-disabled' : 'verified'}`
+                      : `正在启动内置的补丁版 Chromium (Edge UA) | headless=${headless} | platform=${process.platform} | proxy=${hasProxy ? 'yes' : 'no'} | tls=${ignoreCertificateErrors ? 'verification-disabled' : 'verified'} | sandbox=${sandboxDisabled ? 'disabled-root' : 'enabled'}`
             )
 
-            browser = await rebrowser.chromium.launch({
-                headless,
-                ...(useRealEdge && { channel: 'msedge' as const }),
-                ...(proxyConfig && { proxy: proxyConfig }),
-                args: [...Browser.BROWSER_ARGS, ...sandboxArgs, ...certArgs]
-            })
+            browser = useObscura
+                ? await launchObscura(proxyConfig)
+                : await rebrowser.chromium.launch({
+                      headless,
+                      ...(useRealEdge && { channel: 'msedge' as const }),
+                      ...(proxyConfig && { proxy: proxyConfig }),
+                      args: [...Browser.BROWSER_ARGS, ...sandboxArgs, ...certArgs]
+                  })
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error)
             this.bot.logger.error(this.bot.isMobile, 'BROWSER', `浏览器启动失败: ${errorMessage}`)

@@ -145,7 +145,7 @@ const WebhookSchema = z.object({
 export const ConfigSchema = z.object({
     sessionPath: z.string(),
     headless: z.boolean(),
-    browserChannel: z.enum(['chromium', 'msedge']).default('chromium'),
+    browserChannel: z.enum(['chromium', 'msedge', 'obscura']).default('chromium'),
     clusters: z.number().int().nonnegative(),
     errorDiagnostics: z.boolean(),
     ensureStreakProtection: z.boolean(),

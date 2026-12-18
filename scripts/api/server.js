@@ -9,6 +9,7 @@ import { ProcessManager } from './processManager.js'
 import { LoginPreparation } from './loginPreparation.js'
 import { buildExcludedAccountsEnv, buildSingleAccountEnv, loadAccounts, mergeAccountStats } from './accounts.js'
 import {
+    BROWSER_CHANNELS,
     validateConfig,
     deepMerge,
     readConfig,
@@ -608,7 +609,12 @@ const requestHandler = async (req, res) => {
                 return sendJson(res, 500, { error: 'config.json is invalid', detail: loaded.error })
             const reveal = REVEAL_ENABLED && Boolean(TOKEN) && url.searchParams.get('reveal') === '1'
             const data = reveal ? loaded.data : redactSecrets(loaded.data)
-            return sendJson(res, 200, { path: loaded.path, redacted: !reveal, config: data })
+            return sendJson(res, 200, {
+                path: loaded.path,
+                redacted: !reveal,
+                config: data,
+                browserChannels: BROWSER_CHANNELS
+            })
         }
 
         if (method === 'GET' && pathname === '/config/diff') {

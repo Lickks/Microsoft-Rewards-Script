@@ -6,6 +6,7 @@ const REDACTED = '***REDACTED***'
 
 let rootEl = null
 let loaded = null // the config exactly as the API returned it
+let browserChannels = []
 let drift = null // { addedKeys, upToDate } from GET /api/config/diff, or null if unknown
 let scriptVersion = null
 let editorBaseline = ''
@@ -270,6 +271,17 @@ const FIELD_GROUPS = [
     {
         title: '常规',
         fields: {
+            browserChannel: {
+                kind: 'select',
+                label: '浏览器引擎',
+                desc: '保存后在下次运行或会话核验时生效。Obscura 始终在后台运行。',
+                options: [
+                    { value: 'chromium', label: 'Chromium' },
+                    { value: 'obscura', label: 'Obscura（实验性）' },
+                    { value: 'msedge', label: 'Microsoft Edge' }
+                ],
+                defaultValue: 'chromium'
+            },
             sessionPath: {
                 kind: 'text',
                 label: '会话路径',
@@ -763,7 +775,7 @@ function textFieldHtml(path, def) {
 }
 
 function selectFieldHtml(path, def) {
-    const raw = getDeep(loaded, path)
+    const raw = getDeep(loaded, path) ?? def.defaultValue
     const current = raw == null ? '' : String(raw)
     const disabled = isVersionDisabled(def)
     const inputId = `cfg-input-${path.replace(/[^a-zA-Z0-9]/g, '-')}`
@@ -823,6 +835,10 @@ function delaySubFieldHtml(groupLabel, subLabel, sub, def = null) {
 }
 
 function fieldHtml(path, def) {
+    if (path === 'browserChannel') {
+        const options = def.options.filter(option => browserChannels.includes(option.value))
+        return options.length ? selectFieldHtml(path, { ...def, options }) : ''
+    }
     switch (def.kind) {
         case 'text':
         case 'number':
@@ -937,8 +953,7 @@ function bindFieldEvents(host) {
                 await save(nest(path, value), `${path} \u2192 ${value}`)
                 afterSave(nest(path, value))
             } catch {
-                const prev = getDeep(loaded, path)
-                select.value = prev == null ? '' : String(prev) // save() already explained why
+                select.value = Array.from(select.options).find(option => option.defaultSelected)?.value ?? ''
             } finally {
                 select.disabled = false
             }
@@ -1136,6 +1151,7 @@ async function loadConfig(reveal, { preserveEdits = false } = {}) {
     const res = await api.config(reveal)
     if (sequence !== configLoadSequence || (preserveEdits && (hasRawEdits() || pendingWrites))) return null
     loaded = res.config
+    browserChannels = Array.isArray(res.browserChannels) ? res.browserChannels : []
     paint()
     checkDrift() // not awaited - drift banner fills in once it resolves, doesn't block the rest of the page
     return res

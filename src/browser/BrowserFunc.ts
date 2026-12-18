@@ -678,10 +678,10 @@ export default class BrowserFunc {
             }
         } finally {
             try {
-                await browser.close()
-
-                if (rootBrowser) {
-                    await rootBrowser.close().catch(() => {})
+                try {
+                    await browser.close()
+                } finally {
+                    if (rootBrowser) await rootBrowser.close().catch(() => {})
                 }
 
                 this.bot.logger.info(this.bot.isMobile, 'CLOSE-BROWSER', '所有浏览器资源已关闭。')

@@ -1,4 +1,4 @@
-export type BrowserChannel = 'chromium' | 'msedge'
+export type BrowserChannel = 'chromium' | 'msedge' | 'obscura'
 
 export interface Config {
     sessionPath: string

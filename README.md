@@ -260,6 +260,10 @@ docker compose restart          # 重启（不重建）
 
 本仓库包含 [简体中文积分面板](rewards-dashboard/README.md)，可管理运行、账号、定时任务、日志和积分。
 
+在面板的「配置 → 常规 → 浏览器引擎」可选择 Chromium、Obscura 或 Microsoft Edge。保存需要控制 API 开启 `API_ALLOW_CONFIG_WRITE=true`，选择会在下次运行或会话核验时生效。通过面板管理引擎时，请让 Docker 的 `CONFIG_BROWSER_CHANNEL` 保持未设置，以免容器启动时覆盖选择。
+
+Obscura 是实验性无头引擎，随 Linux amd64 和 arm64 Docker 镜像提供。直接运行脚本时，可安装 [Obscura v0.2.9](https://github.com/h4ckf0r0day/obscura/releases/tag/v0.2.9) 并加入 `PATH`，或用 `OBSCURA_EXECUTABLE` 指定可执行文件。使用 SOCKS4 或需要忽略代理证书错误时，请选择 Chromium。
+
 ---
 
 ## ⚙️ 配置参考
@@ -274,7 +278,7 @@ docker compose restart          # 重启（不重建）
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------- |
 | `sessionPath`               | 存储浏览器会话的目录                                                                                                                                                                                                      | `sessions`      | —                                     |
 | `headless`                  | 在后台运行浏览器                                                                                                                                                                                                          | `false`（可见） | Docker 强制 `true`                    |
-| `browserChannel`            | `chromium`（内置补丁版，推荐）或 `msedge`（系统真实 Edge；⚠️ 实验性：Edge 152 + Playwright 1.6x 访问 rewards.bing.com 会崩溃，见 [playwright#41438](https://github.com/microsoft/playwright/issues/41438)，修复后可重试） | `chromium`      | `CONFIG_BROWSER_CHANNEL`              |
+| `browserChannel`            | `chromium`（内置 Chromium）、`obscura`（实验性无头引擎）或 `msedge`（系统 Edge，Linux 下回退到 Chromium） | `chromium`      | `CONFIG_BROWSER_CHANNEL`              |
 | `clusters`                  | 并发账户集群数                                                                                                                                                                                                            | `1`             | `CONFIG_CLUSTERS`                     |
 | `errorDiagnostics`          | 出错时保存诊断信息到 `diagnostics/`                                                                                                                                                                                       | `false`         | `CONFIG_ERROR_DIAGNOSTICS`            |
 | `ensureStreakProtection`    | 确保连击保护已开启                                                                                                                                                                                                        | `true`          | `CONFIG_ENSURE_STREAK_PROTECTION`     |

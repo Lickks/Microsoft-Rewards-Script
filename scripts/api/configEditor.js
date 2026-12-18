@@ -54,6 +54,8 @@ const BOOL_KEYS = [
     'debugLogs'
 ]
 
+export const BROWSER_CHANNELS = ['chromium', 'msedge', 'obscura']
+
 function isObject(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -105,6 +107,9 @@ function structuralValidate(cfg) {
         return { ok: false, errors: ['config must be a JSON object'] }
     }
     if (typeof cfg.sessionPath !== 'string') errors.push('sessionPath must be a string')
+    if ('browserChannel' in cfg && !BROWSER_CHANNELS.includes(cfg.browserChannel)) {
+        errors.push(`browserChannel must be one of: ${BROWSER_CHANNELS.join(', ')}`)
+    }
     if (!Number.isInteger(cfg.clusters) || cfg.clusters < 0) errors.push('clusters must be a non-negative integer')
     for (const k of BOOL_KEYS) {
         if (k in cfg && typeof cfg[k] !== 'boolean') errors.push(`${k} must be a boolean`)

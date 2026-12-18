@@ -41,6 +41,7 @@ ENV NODE_ENV=production \
 # plus jq (for config generation/patching) and gettext-base (for envsubst)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cron \
+    curl \
     gettext-base \
     jq \
     tzdata \
@@ -91,6 +92,20 @@ ENV PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
 RUN set -eux; \
     npx patchright install --with-deps --only-shell chromium; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+        amd64) arch=x86_64; checksum=c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25 ;; \
+        arm64) arch=aarch64; checksum=ef709abd0ebe8f1c777c8bf6b143420a9469a4982e3426f3eb626adcf029a527 ;; \
+        *) echo "Obscura is unavailable for this architecture; Chromium remains available."; exit 0 ;; \
+    esac; \
+    archive="$(mktemp)"; \
+    curl -fSL --retry 2 -o "$archive" "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-${arch}-linux.tar.gz"; \
+    printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -; \
+    tar -xzf "$archive" -C /usr/local/bin obscura obscura-worker; \
+    rm "$archive"; \
+    obscura --version
 
 # Copy config example into the image so entrypoint can use it as a fallback
 # when the user hasn't mounted their own config.json
