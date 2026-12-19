@@ -50,9 +50,9 @@ class Browser {
     }
 
     async createBrowser(account: Account, fresh = false): Promise<BrowserCreationResult> {
-        const channel = this.bot.config.browserChannel ?? 'chromium'
+        const channel = fresh ? 'chromium' : (this.bot.config.browserChannel ?? 'chromium')
         const useObscura = channel === 'obscura'
-        const headless = useObscura || this.bot.config.headless
+        const headless = fresh || useObscura || this.bot.config.headless
         // 真实 Edge 依赖系统安装；linux（docker）环境通常没有，回退内置补丁版 Chromium
         const useRealEdge = channel === 'msedge' && process.platform !== 'linux'
 
@@ -133,8 +133,16 @@ class Browser {
         }
 
         try {
+            if (fresh) {
+                const context = await browser.newContext({
+                    ...(this.bot.isMobile ? rebrowser.devices['Pixel 7'] : { viewport: { width: 980, height: 740 } }),
+                    locale: this.bot.accountLocale.locale,
+                    ignoreHTTPSErrors: ignoreCertificateErrors
+                })
+                return { context, fingerprint: await this.generateFingerprint(this.bot.isMobile) }
+            }
             const session = loadSession(this.bot.config.sessionPath, account.email, this.bot.isMobile)
-            const storageState = fresh ? null : session?.storageState
+            const storageState = session?.storageState
 
             if (session && storageState) {
                 const ageMinutes = Math.max(0, Math.floor((Date.now() - session.updatedAt) / 60000))
@@ -144,8 +152,6 @@ class Browser {
                     `正在恢复已保存的浏览器会话 | Cookie数=${storageState.cookies.length} | origins=${storageState.origins.length} | 已保存分钟数=${ageMinutes}` +
                         (session.expiredCookiesRemoved ? ` | 已清除过期Cookie=${session.expiredCookiesRemoved}` : '')
                 )
-            } else if (fresh) {
-                this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在打开新的登录会话')
             } else {
                 this.bot.logger.info(this.bot.isMobile, 'SESSION', '未找到已保存的浏览器会话；可能需要登录')
             }
@@ -232,7 +238,7 @@ class Browser {
 
             context.setDefaultTimeout(this.bot.utils.stringToNumber(this.bot.config?.globalTimeout ?? 30000))
 
-            if (!fresh && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
+            if (shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
                 saveFingerprint(this.bot.config.sessionPath, account.email, this.bot.isMobile, fingerprint)
             }
 

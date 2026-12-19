@@ -3957,11 +3957,6 @@ tbody tr:hover {
     padding: var(--space-16);
 }
 
-.account-login-scroll {
-    max-height: 68vh;
-    overflow: auto;
-}
-
 .account-login-screen:not([hidden]) {
     display: inline-block;
     position: relative;
@@ -3972,9 +3967,19 @@ tbody tr:hover {
 .account-login-screen img {
     display: block;
     max-width: 100%;
+    max-height: 72vh;
     width: auto;
     height: auto;
-    cursor: crosshair;
+    cursor: default;
+}
+
+.account-login-screen textarea {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
 }
 
 .account-login-actions {
@@ -3983,15 +3988,4 @@ tbody tr:hover {
     flex-wrap: wrap;
     gap: var(--space-8);
     margin-top: var(--space-12);
-}
-
-.account-login-screen input {
-    position: absolute;
-    box-sizing: border-box;
-    padding: 0 var(--space-4);
-    border: var(--border-width) solid var(--focus);
-    border-radius: var(--radius-xs);
-    background: var(--canvas);
-    color: var(--text);
-    font-size: var(--font-sm);
 }

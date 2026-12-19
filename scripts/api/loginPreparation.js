@@ -11,7 +11,9 @@ const LOGIN_HOSTS = new Set([
     'account.microsoft.com',
     'login.microsoftonline.com',
     'rewards.bing.com',
-    'www.bing.com'
+    'www.bing.com',
+    'cn.bing.com',
+    'bing.com'
 ])
 
 function failure(code, message) {
@@ -28,22 +30,38 @@ function currentPage(context) {
     return { page, host: url.hostname }
 }
 
-async function focusedLoginField(page) {
-    return page
-        .evaluate(() => {
-            const field = document.activeElement
-            if (
-                field?.tagName !== 'INPUT' ||
-                field.disabled ||
-                field.readOnly ||
-                !['text', 'email', 'tel', 'password', 'number', 'search'].includes(field.type)
-            ) {
-                return null
-            }
-            const { x, y, width, height } = field.getBoundingClientRect()
-            return { x, y, width, height, type: field.type, id: field.id || field.name }
+async function liveLoginFrame(challenge, page, host, previousFrame) {
+    if (!challenge.live) throw failure('LOGIN_CONFLICT', '此登录任务没有面板直播画面。')
+    const viewport = page.viewportSize()
+    if (!viewport) throw failure('LOGIN_CONFLICT', '无法获取登录窗口大小。')
+    if (challenge.stream?.page !== page) {
+        await challenge.stream?.client.detach().catch(() => {})
+        const client = await challenge.context.newCDPSession(page)
+        const stream = { page, client, frame: null }
+        challenge.stream = stream
+        client.on('Page.screencastFrame', ({ data, sessionId }) => {
+            stream.frame = { image: data, id: ++challenge.frameId }
+            void client.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
         })
-        .catch(() => null)
+        try {
+            await client.send('Page.startScreencast', {
+                format: 'jpeg',
+                quality: 80,
+                maxWidth: viewport.width,
+                maxHeight: viewport.height
+            })
+        } catch (error) {
+            await client.detach().catch(() => {})
+            challenge.stream = null
+            throw error
+        }
+    }
+    const frame = challenge.stream.frame
+    return {
+        host,
+        viewport,
+        ...(frame && frame.id !== previousFrame && { frame })
+    }
 }
 
 export class LoginPreparation {
@@ -305,8 +323,16 @@ export class LoginPreparation {
                 const probe = await context.newPage()
                 try {
                     const response = await probe.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
-                    if (!response?.ok() || new URL(probe.url()).hostname !== 'rewards.bing.com') return false
-                    if (!(await hasRewardsSession(probe, bot.config.browserChannel))) return false
+                    const host = new URL(probe.url()).hostname
+                    if (
+                        !response?.ok() ||
+                        !LOGIN_HOSTS.has(host) ||
+                        !(host === 'bing.com' || host.endsWith('.bing.com'))
+                    ) {
+                        return false
+                    }
+                    if (!(await hasRewardsSession(probe, account.platform ? 'chromium' : bot.config.browserChannel)))
+                        return false
                     if (!(await verifyAccountProfile(probe, account.email))) return false
                     if (mobile && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
@@ -320,18 +346,19 @@ export class LoginPreparation {
                 }
             }
             this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
-            await this.waitForAI(context, account, platform, verify)
+            await this.waitForAI(context, account, platform, verify, Boolean(account.platform))
             return appAuthorized
         } finally {
             await bot.browser.func.closeBrowser(context, account.email, false)
         }
     }
 
-    waitForAI(context, account, platform, verify) {
+    waitForAI(context, account, platform, verify, live = false) {
         return new Promise((resolve, reject) => {
             const expiresAt = Date.now() + CHALLENGE_TIMEOUT_MS
             const finish = error => {
                 clearTimeout(timer)
+                void this.challenge?.stream?.client.detach().catch(() => {})
                 this.challenge = null
                 if (error) reject(error)
                 else resolve()
@@ -346,7 +373,10 @@ export class LoginPreparation {
                 context,
                 verify,
                 finish,
-                busy: false
+                busy: false,
+                live,
+                frameId: 0,
+                stream: null
             }
         })
     }
@@ -380,6 +410,12 @@ export class LoginPreparation {
             }
             const { page, host } = currentPage(challenge.context)
             switch (command.action) {
+                case 'frame':
+                    return await liveLoginFrame(challenge, page, host, command.previousFrame)
+                case 'wheel':
+                    if (!challenge.live || !Number.isInteger(command.deltaY) || Math.abs(command.deltaY) > 1500) break
+                    await page.mouse.wheel(0, command.deltaY)
+                    return { ok: true }
                 case 'view': {
                     const png = await page.screenshot({ timeout: 5000, scale: 'css' })
                     return {
@@ -387,8 +423,7 @@ export class LoginPreparation {
                         host,
                         path: new URL(page.url()).pathname,
                         image: png.toString('base64'),
-                        viewport: page.viewportSize(),
-                        field: await focusedLoginField(page)
+                        viewport: page.viewportSize()
                     }
                 }
                 case 'click': {
@@ -411,21 +446,23 @@ export class LoginPreparation {
                     if (typeof command.text !== 'string' || !command.text || command.text.length > 1024) break
                     await page.keyboard.insertText(command.text)
                     return { ok: true }
-                case 'fill':
-                    if (
-                        typeof command.text !== 'string' ||
-                        command.text.length > 1024 ||
-                        !(await focusedLoginField(page))
-                    ) {
-                        break
-                    }
-                    await page.locator('input:focus').fill(command.text, { timeout: 5000 })
-                    return { ok: true }
                 case 'key':
                     if (
-                        !['Enter', 'Tab', 'Shift+Tab', 'Backspace', 'Escape', 'Control+a', 'ArrowDown'].includes(
-                            command.key
-                        )
+                        ![
+                            'Enter',
+                            'Tab',
+                            'Shift+Tab',
+                            'Backspace',
+                            'Delete',
+                            'Escape',
+                            'Control+a',
+                            'ArrowLeft',
+                            'ArrowRight',
+                            'ArrowUp',
+                            'ArrowDown',
+                            'Home',
+                            'End'
+                        ].includes(command.key)
                     )
                         break
                     await page.keyboard.press(command.key)

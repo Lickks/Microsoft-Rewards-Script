@@ -1,3 +1,18 @@
+const forwardedKeys = new Set([
+    'Enter',
+    'Tab',
+    'Backspace',
+    'Delete',
+    'Escape',
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'ArrowDown',
+    'Home',
+    'End'
+])
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
 export async function openAccountLogin(account, platform, context) {
     const client = context.api.forServer(account.serverId)
     const label = platform === 'mobile' ? '移动端' : '桌面端'
@@ -6,122 +21,140 @@ export async function openAccountLogin(account, platform, context) {
     dialog.innerHTML = `
         <h2></h2>
         <p role="status">正在打开微软登录页…</p>
-        <div class="account-login-scroll">
-            <div class="account-login-screen" hidden>
-                <img alt="微软登录页">
-                <input aria-label="微软登录输入框" autocomplete="off" spellcheck="false" maxlength="1024" hidden>
-            </div>
+        <div class="account-login-screen" hidden>
+            <img alt="微软登录页" draggable="false">
+            <textarea aria-label="输入到微软浏览器" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
         </div>
         <div class="account-login-actions">
-            <button type="button" class="btn" data-refresh>刷新画面</button>
-            <button type="button" class="btn btn-primary" data-verify>验证登录</button>
-            <button type="button" class="btn" data-cancel>取消</button>
+            <button type="button" class="btn btn-primary" data-verify disabled>验证登录</button>
+            <button type="button" class="btn" data-cancel disabled>取消</button>
         </div>`
     dialog.querySelector('h2').textContent = `${label}登录 · ACCOUNT_${account.index}`
     const status = dialog.querySelector('[role=status]')
     const screen = dialog.querySelector('.account-login-screen')
-    const input = screen.querySelector('input')
-    const image = dialog.querySelector('img')
-    const buttons = [...dialog.querySelectorAll('button')]
+    const input = screen.querySelector('textarea')
+    const image = screen.querySelector('img')
+    const verify = dialog.querySelector('[data-verify]')
+    const cancel = dialog.querySelector('[data-cancel]')
     let challenge
     let viewport
-    let modified = false
-    let displayedField = ''
-    let busy = false
+    let frameId
+    let finishing = false
+    let tail = Promise.resolve()
 
-    const update = async () => {
-        const view = await client.interactLogin(challenge.id, { action: 'view' })
-        viewport = view.viewport
-        image.src = `data:image/png;base64,${view.image}`
-        screen.hidden = false
-        const field = view.field
-        input.hidden = !field || !viewport
-        const fieldKey = input.hidden ? '' : JSON.stringify([view.host, view.path, field.type, field.id])
-        if (!fieldKey || fieldKey !== displayedField) input.value = ''
-        displayedField = fieldKey
-        modified = false
-        if (!input.hidden) {
-            input.type = field.type === 'password' ? 'password' : 'text'
-            input.inputMode = field.type === 'number' ? 'numeric' : field.type === 'tel' ? 'tel' : 'text'
-            input.style.left = `${(field.x / viewport.width) * 100}%`
-            input.style.top = `${(field.y / viewport.height) * 100}%`
-            input.style.width = `${(field.width / viewport.width) * 100}%`
-            input.style.height = `${(field.height / viewport.height) * 100}%`
-            input.focus({ preventScroll: true })
-        }
-        status.textContent = input.hidden ? `微软登录页 · ${view.host}` : '可以直接输入，按回车继续'
+    const send = command => {
+        const next = tail.then(() => client.interactLogin(challenge.id, command))
+        tail = next.catch(() => {})
+        return next
     }
 
-    const setBusy = value => {
-        busy = value
-        for (const button of buttons) button.disabled = value
-        image.inert = value
-        input.readOnly = value
-    }
-
-    const interact = async command => {
-        if (!challenge || busy) return
-        setBusy(true)
-        try {
-            if (modified && command.action !== 'cancel') {
-                await client.interactLogin(challenge.id, { action: 'fill', text: input.value })
-                modified = false
-            }
-            if (command.action === 'view') {
-                await update()
-                return
-            }
-            if (command.action === 'verify') status.textContent = '正在验证登录…'
-            const result = await client.interactLogin(challenge.id, command)
-            if (result.verified || result.cancelled) {
-                dialog.close()
-                context.invalidate()
-                await context.refresh()
-                if (result.verified) context.toast(`${label}网页登录已确认`, 'success')
-                return
-            }
-            await update()
-        } catch (error) {
+    const interact = command => {
+        if (!challenge || finishing) return
+        void send(command).catch(error => {
             status.textContent = error.message
-        } finally {
-            setBusy(false)
+        })
+    }
+
+    const pollFrames = async () => {
+        while (dialog.open && challenge) {
+            if (!finishing) {
+                try {
+                    const data = await send({ action: 'frame', previousFrame: frameId })
+                    if (data.frame) {
+                        frameId = data.frame.id
+                        viewport = data.viewport
+                        image.src = `data:image/jpeg;base64,${data.frame.image}`
+                        screen.hidden = false
+                        status.textContent = data.host
+                    }
+                } catch (error) {
+                    if (dialog.open && !finishing) status.textContent = error.message
+                    if (error.status === 409) break
+                }
+            }
+            await wait(400)
         }
     }
 
-    const cancel = () => {
-        if (busy) return
-        if (challenge) void interact({ action: 'cancel' })
-        else dialog.close()
+    const finish = async action => {
+        if (!challenge) return dialog.close()
+        if (finishing) return
+        finishing = true
+        verify.disabled = true
+        cancel.disabled = true
+        screen.inert = true
+        try {
+            if (action === 'verify') status.textContent = '正在验证登录…'
+            const result = await send({ action })
+            dialog.close()
+            context.invalidate()
+            await context.refresh()
+            if (result.verified) context.toast(`${label}网页登录已确认`, 'success')
+        } catch (error) {
+            if (action === 'cancel' && error.status === 409) dialog.close()
+            else status.textContent = error.message
+        } finally {
+            finishing = false
+            verify.disabled = false
+            cancel.disabled = false
+            screen.inert = false
+        }
     }
-    dialog.addEventListener('close', () => dialog.remove(), { once: true })
+
+    dialog.addEventListener(
+        'close',
+        () => {
+            input.value = ''
+            image.removeAttribute('src')
+            dialog.remove()
+        },
+        { once: true }
+    )
     dialog.addEventListener('cancel', event => {
         event.preventDefault()
-        cancel()
+        if (!cancel.disabled) void finish('cancel')
     })
-    dialog.querySelector('[data-cancel]').addEventListener('click', cancel)
-    dialog.querySelector('[data-refresh]').addEventListener('click', () => void interact({ action: 'view' }))
-    dialog.querySelector('[data-verify]').addEventListener('click', () => void interact({ action: 'verify' }))
-    input.addEventListener('input', () => {
-        modified = true
-    })
-    input.addEventListener('keydown', event => {
-        if (event.isComposing || !['Enter', 'Tab'].includes(event.key)) return
-        event.preventDefault()
-        const key = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key
-        void interact({ action: 'key', key })
-    })
-    image.addEventListener('dragstart', event => event.preventDefault())
+    cancel.addEventListener('click', () => void finish('cancel'))
+    verify.addEventListener('click', () => void finish('verify'))
+
     image.addEventListener('click', event => {
-        if (!viewport) return
+        if (!viewport || finishing) return
+        input.focus({ preventScroll: true })
         const rect = image.getBoundingClientRect()
         const x = Math.floor(((event.clientX - rect.left) / rect.width) * viewport.width)
         const y = Math.floor(((event.clientY - rect.top) / rect.height) * viewport.height)
-        void interact({ action: 'click', x, y })
+        interact({ action: 'click', x, y })
+    })
+    screen.addEventListener(
+        'wheel',
+        event => {
+            if (screen.hidden || finishing) return
+            event.preventDefault()
+            const scale = event.deltaMode === 1 ? 16 : 1
+            interact({ action: 'wheel', deltaY: Math.max(-1500, Math.min(1500, Math.round(event.deltaY * scale))) })
+        },
+        { passive: false }
+    )
+    const forwardText = () => {
+        const text = input.value
+        input.value = ''
+        if (text) interact({ action: 'text', text })
+    }
+    input.addEventListener('input', event => {
+        if (!event.isComposing) forwardText()
+    })
+    input.addEventListener('compositionend', forwardText)
+    input.addEventListener('keydown', event => {
+        if (event.isComposing) return
+        const selectAll = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
+        if (!selectAll && !forwardedKeys.has(event.key)) return
+        event.preventDefault()
+        const key = selectAll ? 'Control+a' : event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key
+        interact({ action: 'key', key })
     })
 
     document.body.append(dialog)
     dialog.showModal()
-    setBusy(true)
     try {
         await client.prepareLogin({ accountIndex: account.index, platform })
         for (let attempt = 0; attempt < 50; attempt++) {
@@ -131,26 +164,21 @@ export async function openAccountLogin(account, platform, context) {
                     throw new Error('另一个账号正在登录。')
                 }
                 challenge = state.challenge
-                await update()
+                verify.disabled = false
+                void pollFrames()
                 return
             }
             if (!state.preparing) {
                 const accountState = (await client.accounts()).accounts?.find(a => a.index === account.index)
                 throw new Error(accountState?.login?.reason || '微软登录页未打开，请重试。')
             }
-            await new Promise(resolve => setTimeout(resolve, 1000))
+            await wait(1000)
         }
         throw new Error('等待微软登录页超时，请稍后重试。')
     } catch (error) {
         status.textContent = error.message
-        if (!challenge) {
-            const closeButton = dialog.querySelector('[data-cancel]')
-            closeButton.textContent = '关闭'
-        }
+        cancel.textContent = '关闭'
     } finally {
-        setBusy(false)
-        if (!challenge) {
-            for (const button of buttons) button.disabled = !button.hasAttribute('data-cancel')
-        }
+        cancel.disabled = false
     }
 }
