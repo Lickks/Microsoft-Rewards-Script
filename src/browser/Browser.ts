@@ -49,8 +49,10 @@ class Browser {
         this.userAgentManager = new UserAgentManager(bot)
     }
 
-    async createBrowser(account: Account): Promise<BrowserCreationResult> {
-        const channel = this.bot.config.browserChannel ?? 'chromium'
+    async createBrowser(
+        account: Account,
+        channel = this.bot.config.browserChannel ?? 'chromium'
+    ): Promise<BrowserCreationResult> {
         const useObscura = channel === 'obscura'
         const headless = useObscura || this.bot.config.headless
         // 真实 Edge 依赖系统安装；linux（docker）环境通常没有，回退内置补丁版 Chromium

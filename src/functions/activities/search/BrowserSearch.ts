@@ -23,18 +23,20 @@ interface SessionStats {
     totalGained: number
     performed: number
     stagnant: number
+    error?: string
 }
 
 export class Search extends BaseActivity {
     private searchCount = 0
 
-    public async doSearch(page: Page, isMobile: boolean): Promise<number> {
+    public async doSearch(page: Page, isMobile: boolean, onIncomplete?: (reason: string) => void): Promise<number> {
         const startBalance = Number(this.bot.userData.currentPoints ?? 0)
         this.bot.logger.info(isMobile, 'SEARCH-BING', `开始必应搜索 | 当前余额=${startBalance}`)
 
         const tracker = new PointsTracker(this.bot, isMobile)
         try {
             const stats = await this.runSearchSession(page, isMobile, tracker)
+            if (stats.error) onIncomplete?.(stats.error)
 
             if (stats.performed >= tracker.maxSearches && !tracker.done()) {
                 this.bot.logger.warn(
@@ -141,11 +143,8 @@ export class Search extends BaseActivity {
 
             return stats
         } catch (error) {
-            this.bot.logger.error(
-                isMobile,
-                tracker.context,
-                `搜索会话出错 | ${error instanceof Error ? error.message : String(error)}`
-            )
+            stats.error = error instanceof Error ? error.message : String(error)
+            this.bot.logger.error(isMobile, tracker.context, `搜索会话出错 | ${stats.error}`)
             return stats
         }
     }
@@ -162,7 +161,7 @@ export class Search extends BaseActivity {
             try {
                 const searchBox = page.locator(SEARCH_BOX)
 
-                await page.evaluate(() => window.scrollTo({ left: 0, top: 0, behavior: 'auto' }))
+                await this.prepareSearchPage(page)
                 await page.keyboard.press('Home')
                 await searchBox.waitFor({ state: 'visible', timeout: 15000 })
 
@@ -200,6 +199,22 @@ export class Search extends BaseActivity {
                 if (attempt === MAX_QUERY_ATTEMPTS) throw error
                 await this.bot.utils.wait(2000)
             }
+        }
+    }
+
+    private async prepareSearchPage(page: Page): Promise<void> {
+        try {
+            await page.evaluate(() => window.scrollTo({ left: 0, top: 0, behavior: 'auto' }))
+        } catch (error) {
+            if (
+                this.bot.config.browserChannel !== 'obscura' ||
+                !(error instanceof Error && error.message.includes('Execution context was destroyed'))
+            ) {
+                throw error
+            }
+            // Recreate the page context before the next query is submitted.
+            await page.goto(URLs.bing.origin, { waitUntil: 'domcontentloaded' })
+            await this.bot.browser.utils.tryDismissAllMessages(page)
         }
     }
 

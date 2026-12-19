@@ -454,6 +454,66 @@ test('a missing mobile search perk is checked again before desktop searches', as
     )
 })
 
+test('Obscura authorizes app activities with Chromium before refreshing its own mobile session', async t => {
+    const { bot } = createFlowBot(t, 'browser')
+    bot.config.browserChannel = 'obscura'
+    const events = []
+    const chromiumPage = {}
+    const chromiumContext = { newPage: async () => chromiumPage }
+    const create = bot.browserFactory.createBrowser
+    create.mock.mockImplementation(async (_, channel) => {
+        events.push(channel ?? 'obscura')
+        const context = channel ? chromiumContext : { newPage: async () => ({}), cookies: async () => [] }
+        return { context, fingerprint: {} }
+    })
+    bot.login.getAppAccessToken = async page => {
+        assert.equal(page, chromiumPage)
+        events.push('authorization')
+        return 'offline-token'
+    }
+    const result = await bot.Main(account)
+    assert.deepEqual(events, ['chromium', 'authorization', 'obscura', 'obscura'])
+    assert.deepEqual(bot.browser.func.closeBrowser.mock.calls[0].arguments, [chromiumContext, account.email, false])
+    assert.equal(result.error, undefined)
+})
+
+test('mobile authorization and search failures keep points already credited', async t => {
+    const { bot } = createFlowBot(t, 'browser')
+    bot.config.browserChannel = 'obscura'
+    bot.login.getAppAccessToken = async () => ''
+    bot.config.workers.doDesktopSearch = true
+    bot.searchManager.getSearchPoints = async () => ({ doMobile: false, doDesktop: true, desktopKnown: true })
+    bot.searchManager.searchDesktop = async (_, onIncomplete) => {
+        onIncomplete('桌面端搜索中止')
+        return 3
+    }
+    bot.browser.func.getCurrentPoints = async () => 103
+    const result = await bot.Main(account)
+    assert.equal(result.collectedPoints, 3)
+    assert.equal(result.error, '移动端应用授权未完成 · 桌面端搜索中止')
+})
+
+test('Obscura restores the search page before submitting a query after a destroyed execution context', async t => {
+    const { Search } = require('../../src/functions/activities/search/BrowserSearch.ts')
+    const { bot } = createActivityBot(t)
+    bot.config.browserChannel = 'obscura'
+    bot.browser.utils = { tryDismissAllMessages: t.mock.fn(async () => {}) }
+    const page = {
+        evaluate: async () => {
+            throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation.')
+        },
+        goto: t.mock.fn(async () => {})
+    }
+    await new Search(bot).prepareSearchPage(page)
+    assert.equal(page.goto.mock.callCount(), 1)
+    assert.deepEqual(page.goto.mock.calls[0].arguments[1], { waitUntil: 'domcontentloaded' })
+    assert.equal(bot.browser.utils.tryDismissAllMessages.mock.callCount(), 1)
+
+    bot.config.browserChannel = 'chromium'
+    await assert.rejects(new Search(bot).prepareSearchPage(page), /Execution context was destroyed/)
+    assert.equal(page.goto.mock.callCount(), 1)
+})
+
 for (const gained of [0, 6]) {
     test(`unconfirmed final balance preserves ${gained} points recorded before settlement`, async t => {
         const { AccountPointHistory } = require('../../src/util/PointHistory.ts')

@@ -783,13 +783,38 @@ export class MicrosoftRewardsBot {
             this.config.workers.doAppPromotions ||
             this.config.workers.doReadToEarn
         const needsAppAccessToken = this.config.experimental.edgeBrowsing || needsAppActivities
-        let checkInError: string | undefined
+        const appLoginUsesChromium = this.config.browserChannel === 'obscura'
+        const activityErrors: string[] = []
+        const reportIncomplete = (reason: string) => activityErrors.push(reason)
+        const authorizeApp = async (page?: Page): Promise<void> => {
+            let chromiumSession: BrowserSession | null = null
+            try {
+                if (!page) {
+                    this.logger.info('main', 'LOGIN-APP', '使用已保存的 Chromium 移动会话授权')
+                    chromiumSession = await this.browserFactory.createBrowser(account, 'chromium')
+                    page = await chromiumSession.context.newPage()
+                }
+                this.accessToken = await this.login.getAppAccessToken(page, accountEmail)
+            } catch (error) {
+                this.logger.error(
+                    'main',
+                    'FLOW',
+                    `获取移动端访问令牌失败: ${error instanceof Error ? error.message : String(error)}`
+                )
+                this.accessToken = ''
+            } finally {
+                if (chromiumSession) {
+                    await this.browser.func.closeBrowser(chromiumSession.context, accountEmail, false)
+                }
+            }
+            if (!this.accessToken) reportIncomplete('移动端应用授权未完成')
+        }
         const runDailyCheckIn = async (): Promise<boolean> => {
             try {
                 return await this.activities.doDailyCheckIn()
             } catch (error) {
                 // 已尝试执行（请求已发出）即视为干过活，保留任务间隔；失败状态仍传递至最终汇总
-                checkInError = error instanceof Error ? error.message : String(error)
+                reportIncomplete(error instanceof Error ? error.message : String(error))
                 return true
             }
         }
@@ -825,6 +850,8 @@ export class MicrosoftRewardsBot {
 
         try {
             return await executionContext.run({ isMobile: true, account }, async () => {
+                // Read the saved session before Obscura checkpoints its own browser state.
+                if (needsAppAccessToken && appLoginUsesChromium) await authorizeApp()
                 mobileSession = await this.browserFactory.createBrowser(account)
                 const initialContext: BrowserContext = mobileSession.context
                 this.mainMobilePage = await initialContext.newPage()
@@ -835,18 +862,7 @@ export class MicrosoftRewardsBot {
                 mobileLoginComplete = true
                 this.recordPointBalance(this.reactSnapshot?.account.availablePoints)
 
-                if (needsAppAccessToken) {
-                    try {
-                        this.accessToken = await this.login.getAppAccessToken(this.mainMobilePage, accountEmail)
-                    } catch (error) {
-                        this.logger.error(
-                            'main',
-                            'FLOW',
-                            `获取移动端访问令牌失败: ${error instanceof Error ? error.message : String(error)}`
-                        )
-                        this.accessToken = ''
-                    }
-                }
+                if (needsAppAccessToken && !appLoginUsesChromium) await authorizeApp(this.mainMobilePage)
 
                 await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
                 this.cookies.mobile = await initialContext.cookies()
@@ -1059,9 +1075,10 @@ export class MicrosoftRewardsBot {
                         if (await this.activities.doReadToEarn()) await this.gapBetweenWorkers()
                     }
 
-                    if (doMobileSearch) mobilePoints = await this.searchManager.searchMobile(account)
+                    if (doMobileSearch) mobilePoints = await this.searchManager.searchMobile(account, reportIncomplete)
                     if (doBonus) bonusPoints = await this.searchManager.bonusMobile(account)
-                    if (doDesktopSearch) desktopPoints = await this.searchManager.searchDesktop(account)
+                    if (doDesktopSearch)
+                        desktopPoints = await this.searchManager.searchDesktop(account, reportIncomplete)
                 } else {
                     if (this.config.ensureStreakProtection) {
                         await this.activities.doEnsureStreakProtection()
@@ -1111,7 +1128,7 @@ export class MicrosoftRewardsBot {
 
                         const mobileWork = async (): Promise<[number, number]> => {
                             try {
-                                const searchPoints = await this.searchManager.searchMobile(account)
+                                const searchPoints = await this.searchManager.searchMobile(account, reportIncomplete)
                                 const extraPoints = doBonus ? await this.searchManager.bonusMobile(account) : 0
                                 return [searchPoints, extraPoints]
                             } finally {
@@ -1120,7 +1137,7 @@ export class MicrosoftRewardsBot {
                         }
                         const desktopWork = async (): Promise<number> => {
                             try {
-                                return await this.searchManager.searchDesktop(account)
+                                return await this.searchManager.searchDesktop(account, reportIncomplete)
                             } finally {
                                 await closeDesktopSession()
                             }
@@ -1130,7 +1147,8 @@ export class MicrosoftRewardsBot {
                     } else {
                         if (apiSearch) await closeMobileSession()
 
-                        if (doMobileSearch) mobilePoints = await this.searchManager.searchMobile(account)
+                        if (doMobileSearch)
+                            mobilePoints = await this.searchManager.searchMobile(account, reportIncomplete)
                         if (doBonus) bonusPoints = await this.searchManager.bonusMobile(account)
 
                         if (!apiSearch) await closeMobileSession()
@@ -1143,14 +1161,14 @@ export class MicrosoftRewardsBot {
                                 if (doVisualSearch) await this.activities.doVisualSearch(data)
                                 if (doDesktopSearch && !apiSearch) {
                                     if (!searchPerkAttempted) await activateSearchPerk()
-                                    desktopPoints = await this.searchManager.searchDesktop(account)
+                                    desktopPoints = await this.searchManager.searchDesktop(account, reportIncomplete)
                                 }
                             })
                             await closeDesktopSession()
                         }
 
                         if (doDesktopSearch && apiSearch) {
-                            desktopPoints = await this.searchManager.searchDesktop(account)
+                            desktopPoints = await this.searchManager.searchDesktop(account, reportIncomplete)
                         }
                     }
                 }
@@ -1208,9 +1226,7 @@ export class MicrosoftRewardsBot {
                     return {
                         initialPoints: history.initial,
                         collectedPoints,
-                        error: [checkInError, `最终余额未确认（按流水结算）：${settlementError}`]
-                            .filter(Boolean)
-                            .join(' · '),
+                        error: [...activityErrors, `最终余额未确认（按流水结算）：${settlementError}`].join(' · '),
                         settlementError
                     }
                 }
@@ -1226,7 +1242,7 @@ export class MicrosoftRewardsBot {
                 return {
                     initialPoints: recordedInitialPoints,
                     collectedPoints: collectedPoints || 0,
-                    error: checkInError
+                    error: activityErrors.join(' · ') || undefined
                 }
             })
         } finally {

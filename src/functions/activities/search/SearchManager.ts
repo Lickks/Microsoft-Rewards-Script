@@ -54,27 +54,26 @@ export class SearchManager {
         return `run (${quota.earned}/${quota.max}, missing ${quota.remaining})`
     }
 
-    searchMobile(account: Account): Promise<number> {
-        return this.search(account, true)
+    searchMobile(account: Account, onIncomplete?: (reason: string) => void): Promise<number> {
+        return this.search(account, true, onIncomplete)
     }
 
-    searchDesktop(account: Account): Promise<number> {
-        return this.search(account, false)
+    searchDesktop(account: Account, onIncomplete?: (reason: string) => void): Promise<number> {
+        return this.search(account, false, onIncomplete)
     }
 
-    private search(account: Account, isMobile: boolean): Promise<number> {
+    private search(account: Account, isMobile: boolean, onIncomplete?: (reason: string) => void): Promise<number> {
         const platform = isMobile ? 'Mobile' : 'Desktop'
         const page = isMobile ? this.bot.mainMobilePage : this.bot.mainDesktopPage
 
         return executionContext.run({ isMobile, account }, async () => {
+            const report = (reason: string) => onIncomplete?.(`${isMobile ? '移动端' : '桌面端'}搜索中止：${reason}`)
             try {
-                return await this.bot.activities.doSearch(page, isMobile)
+                return await this.bot.activities.doSearch(page, isMobile, report)
             } catch (error) {
-                this.bot.logger.error(
-                    'main',
-                    'SEARCH-MANAGER',
-                    `${platform} 搜索失败 | ${error instanceof Error ? error.message : String(error)}`
-                )
+                const reason = error instanceof Error ? error.message : String(error)
+                this.bot.logger.error('main', 'SEARCH-MANAGER', `${platform} 搜索失败 | ${reason}`)
+                report(reason)
                 return 0
             }
         })
