@@ -783,32 +783,8 @@ export class MicrosoftRewardsBot {
             this.config.workers.doAppPromotions ||
             this.config.workers.doReadToEarn
         const needsAppAccessToken = this.config.experimental.edgeBrowsing || needsAppActivities
-        const appLoginUsesChromium = this.config.browserChannel === 'obscura'
         const activityErrors: string[] = []
         const reportIncomplete = (reason: string) => activityErrors.push(reason)
-        const authorizeApp = async (page?: Page): Promise<void> => {
-            let chromiumSession: BrowserSession | null = null
-            try {
-                if (!page) {
-                    this.logger.info('main', 'LOGIN-APP', '使用已保存的 Chromium 移动会话授权')
-                    chromiumSession = await this.browserFactory.createBrowser(account, 'chromium')
-                    page = await chromiumSession.context.newPage()
-                }
-                this.accessToken = await this.login.getAppAccessToken(page, accountEmail)
-            } catch (error) {
-                this.logger.error(
-                    'main',
-                    'FLOW',
-                    `获取移动端访问令牌失败: ${error instanceof Error ? error.message : String(error)}`
-                )
-                this.accessToken = ''
-            } finally {
-                if (chromiumSession) {
-                    await this.browser.func.closeBrowser(chromiumSession.context, accountEmail, false)
-                }
-            }
-            if (!this.accessToken) reportIncomplete('移动端应用授权未完成')
-        }
         const runDailyCheckIn = async (): Promise<boolean> => {
             try {
                 return await this.activities.doDailyCheckIn()
@@ -850,8 +826,6 @@ export class MicrosoftRewardsBot {
 
         try {
             return await executionContext.run({ isMobile: true, account }, async () => {
-                // Read the saved session before Obscura checkpoints its own browser state.
-                if (needsAppAccessToken && appLoginUsesChromium) await authorizeApp()
                 mobileSession = await this.browserFactory.createBrowser(account)
                 const initialContext: BrowserContext = mobileSession.context
                 this.mainMobilePage = await initialContext.newPage()
@@ -862,7 +836,19 @@ export class MicrosoftRewardsBot {
                 mobileLoginComplete = true
                 this.recordPointBalance(this.reactSnapshot?.account.availablePoints)
 
-                if (needsAppAccessToken && !appLoginUsesChromium) await authorizeApp(this.mainMobilePage)
+                if (needsAppAccessToken) {
+                    try {
+                        this.accessToken = await this.login.getAppAccessToken(this.mainMobilePage, accountEmail)
+                    } catch (error) {
+                        this.logger.error(
+                            'main',
+                            'FLOW',
+                            `获取移动端访问令牌失败: ${error instanceof Error ? error.message : String(error)}`
+                        )
+                        this.accessToken = ''
+                    }
+                    if (!this.accessToken) reportIncomplete('移动端应用授权未完成')
+                }
 
                 await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
                 this.cookies.mobile = await initialContext.cookies()

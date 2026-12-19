@@ -454,26 +454,13 @@ test('a missing mobile search perk is checked again before desktop searches', as
     )
 })
 
-test('Obscura authorizes app activities with Chromium before refreshing its own mobile session', async t => {
+test('Obscura authorizes app activities in its restored mobile browser', async t => {
     const { bot } = createFlowBot(t, 'browser')
     bot.config.browserChannel = 'obscura'
-    const events = []
-    const chromiumPage = {}
-    const chromiumContext = { newPage: async () => chromiumPage }
-    const create = bot.browserFactory.createBrowser
-    create.mock.mockImplementation(async (_, channel) => {
-        events.push(channel ?? 'obscura')
-        const context = channel ? chromiumContext : { newPage: async () => ({}), cookies: async () => [] }
-        return { context, fingerprint: {} }
-    })
-    bot.login.getAppAccessToken = async page => {
-        assert.equal(page, chromiumPage)
-        events.push('authorization')
-        return 'offline-token'
-    }
+    const authorize = t.mock.method(bot.login, 'getAppAccessToken')
     const result = await bot.Main(account)
-    assert.deepEqual(events, ['chromium', 'authorization', 'obscura', 'obscura'])
-    assert.deepEqual(bot.browser.func.closeBrowser.mock.calls[0].arguments, [chromiumContext, account.email, false])
+    assert.deepEqual(authorize.mock.calls[0].arguments, [bot.mainMobilePage, account.email])
+    assert.ok(bot.browserFactory.createBrowser.mock.calls.every(call => call.arguments.length === 1))
     assert.equal(result.error, undefined)
 })
 

@@ -264,7 +264,7 @@ docker compose restart          # 重启（不重建）
 
 Obscura 是实验性无头引擎，随 Linux amd64 和 arm64 Docker 镜像提供。直接运行脚本时，可安装 [Obscura v0.2.9](https://github.com/h4ckf0r0day/obscura/releases/tag/v0.2.9) 并加入 `PATH`，或用 `OBSCURA_EXECUTABLE` 指定可执行文件。使用 SOCKS4 或需要忽略代理证书错误时，请选择 Chromium。
 
-选择 Obscura 时，移动端应用授权使用内置 Chromium 读取该账号已保存的移动会话，网页活动仍由 Obscura 执行。直接运行脚本也需要安装内置 Chromium（`npm run install:browser`）。
+切换到 Obscura 时，脚本按账号和设备复用先前保存的登录会话。移动应用授权和网页活动都使用选定的浏览器引擎。
 
 ---
 
