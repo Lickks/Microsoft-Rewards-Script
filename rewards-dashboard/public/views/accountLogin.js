@@ -6,14 +6,12 @@ export async function openAccountLogin(account, platform, context) {
     dialog.innerHTML = `
         <h2></h2>
         <p role="status">正在打开微软登录页…</p>
-        <img alt="微软登录页" hidden>
-        <form hidden>
-            <label>输入到微软页面 <input type="password" autocomplete="off" spellcheck="false" maxlength="1024"></label>
-            <button type="submit" class="btn">输入</button>
-            <button type="button" class="btn" data-key="Tab">Tab</button>
-            <button type="button" class="btn" data-key="Backspace">退格</button>
-            <button type="button" class="btn" data-key="Enter">回车</button>
-        </form>
+        <div class="account-login-scroll">
+            <div class="account-login-screen" hidden>
+                <img alt="微软登录页">
+                <input aria-label="微软登录输入框" autocomplete="off" spellcheck="false" maxlength="1024" hidden>
+            </div>
+        </div>
         <div class="account-login-actions">
             <button type="button" class="btn" data-refresh>刷新画面</button>
             <button type="button" class="btn btn-primary" data-verify>验证登录</button>
@@ -21,33 +19,54 @@ export async function openAccountLogin(account, platform, context) {
         </div>`
     dialog.querySelector('h2').textContent = `${label}登录 · ACCOUNT_${account.index}`
     const status = dialog.querySelector('[role=status]')
-    const form = dialog.querySelector('form')
-    const input = form.querySelector('input')
+    const screen = dialog.querySelector('.account-login-screen')
+    const input = screen.querySelector('input')
     const image = dialog.querySelector('img')
     const buttons = [...dialog.querySelectorAll('button')]
     let challenge
     let viewport
+    let modified = false
+    let displayedField = ''
     let busy = false
 
     const update = async () => {
         const view = await client.interactLogin(challenge.id, { action: 'view' })
         viewport = view.viewport
         image.src = `data:image/png;base64,${view.image}`
-        image.hidden = false
-        form.hidden = false
-        status.textContent = `微软登录页 · ${view.host}`
+        screen.hidden = false
+        const field = view.field
+        input.hidden = !field || !viewport
+        const fieldKey = input.hidden ? '' : JSON.stringify([view.host, view.path, field.type, field.id])
+        if (!fieldKey || fieldKey !== displayedField) input.value = ''
+        displayedField = fieldKey
+        modified = false
+        if (!input.hidden) {
+            input.type = field.type === 'password' ? 'password' : 'text'
+            input.inputMode = field.type === 'number' ? 'numeric' : field.type === 'tel' ? 'tel' : 'text'
+            input.style.left = `${(field.x / viewport.width) * 100}%`
+            input.style.top = `${(field.y / viewport.height) * 100}%`
+            input.style.width = `${(field.width / viewport.width) * 100}%`
+            input.style.height = `${(field.height / viewport.height) * 100}%`
+            input.focus({ preventScroll: true })
+        }
+        status.textContent = input.hidden ? `微软登录页 · ${view.host}` : '可以直接输入，按回车继续'
     }
 
     const setBusy = value => {
         busy = value
         for (const button of buttons) button.disabled = value
         image.inert = value
+        input.readOnly = value
     }
 
     const interact = async command => {
         if (!challenge || busy) return
         setBusy(true)
         try {
+            if (modified && command.action !== 'cancel') {
+                await client.interactLogin(challenge.id, { action: 'fill', text: input.value })
+                modified = false
+            }
             if (command.action === 'view') {
                 await update()
                 return
@@ -82,15 +101,16 @@ export async function openAccountLogin(account, platform, context) {
     dialog.querySelector('[data-cancel]').addEventListener('click', cancel)
     dialog.querySelector('[data-refresh]').addEventListener('click', () => void interact({ action: 'view' }))
     dialog.querySelector('[data-verify]').addEventListener('click', () => void interact({ action: 'verify' }))
-    for (const button of form.querySelectorAll('[data-key]')) {
-        button.addEventListener('click', () => void interact({ action: 'key', key: button.dataset.key }))
-    }
-    form.addEventListener('submit', event => {
-        event.preventDefault()
-        const text = input.value
-        input.value = ''
-        if (text) void interact({ action: 'text', text })
+    input.addEventListener('input', () => {
+        modified = true
     })
+    input.addEventListener('keydown', event => {
+        if (event.isComposing || !['Enter', 'Tab'].includes(event.key)) return
+        event.preventDefault()
+        const key = event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key
+        void interact({ action: 'key', key })
+    })
+    image.addEventListener('dragstart', event => event.preventDefault())
     image.addEventListener('click', event => {
         if (!viewport) return
         const rect = image.getBoundingClientRect()

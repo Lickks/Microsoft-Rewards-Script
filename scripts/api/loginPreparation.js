@@ -28,6 +28,24 @@ function currentPage(context) {
     return { page, host: url.hostname }
 }
 
+async function focusedLoginField(page) {
+    return page
+        .evaluate(() => {
+            const field = document.activeElement
+            if (
+                field?.tagName !== 'INPUT' ||
+                field.disabled ||
+                field.readOnly ||
+                !['text', 'email', 'tel', 'password', 'number', 'search'].includes(field.type)
+            ) {
+                return null
+            }
+            const { x, y, width, height } = field.getBoundingClientRect()
+            return { x, y, width, height, type: field.type, id: field.id || field.name }
+        })
+        .catch(() => null)
+}
+
 export class LoginPreparation {
     constructor(configRevision, readStoredSessions = () => [], onIdle = () => {}) {
         this.configRevision = configRevision
@@ -367,8 +385,10 @@ export class LoginPreparation {
                     return {
                         ...this.describe(challenge),
                         host,
+                        path: new URL(page.url()).pathname,
                         image: png.toString('base64'),
-                        viewport: page.viewportSize()
+                        viewport: page.viewportSize(),
+                        field: await focusedLoginField(page)
                     }
                 }
                 case 'click': {
@@ -390,6 +410,16 @@ export class LoginPreparation {
                 case 'text':
                     if (typeof command.text !== 'string' || !command.text || command.text.length > 1024) break
                     await page.keyboard.insertText(command.text)
+                    return { ok: true }
+                case 'fill':
+                    if (
+                        typeof command.text !== 'string' ||
+                        command.text.length > 1024 ||
+                        !(await focusedLoginField(page))
+                    ) {
+                        break
+                    }
+                    await page.locator('input:focus').fill(command.text, { timeout: 5000 })
                     return { ok: true }
                 case 'key':
                     if (

@@ -3957,16 +3957,26 @@ tbody tr:hover {
     padding: var(--space-16);
 }
 
-.account-login-dialog img {
+.account-login-scroll {
+    max-height: 68vh;
+    overflow: auto;
+}
+
+.account-login-screen:not([hidden]) {
+    display: inline-block;
+    position: relative;
     max-width: 100%;
-    max-height: 60vh;
+    vertical-align: top;
+}
+
+.account-login-screen img {
+    display: block;
+    max-width: 100%;
     width: auto;
     height: auto;
     cursor: crosshair;
-    border: var(--border-width) solid var(--border);
 }
 
-.account-login-dialog form:not([hidden]),
 .account-login-actions {
     display: flex;
     align-items: center;
@@ -3975,6 +3985,13 @@ tbody tr:hover {
     margin-top: var(--space-12);
 }
 
-.account-login-dialog input {
-    max-width: 100%;
+.account-login-screen input {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 0 var(--space-4);
+    border: var(--border-width) solid var(--focus);
+    border-radius: var(--radius-xs);
+    background: var(--canvas);
+    color: var(--text);
+    font-size: var(--font-sm);
 }
