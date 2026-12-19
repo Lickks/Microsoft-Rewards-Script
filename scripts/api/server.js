@@ -530,7 +530,14 @@ const requestHandler = async (req, res) => {
                 }
                 const { includedAccounts } = selectRunAccounts(body)
                 if (!includedAccounts.length) return sendJson(res, 400, { error: '没有可准备的账号。' })
-                loginPreparation.start(includedAccounts)
+                const { platform } = body
+                if (
+                    platform !== undefined &&
+                    (!['mobile', 'desktop'].includes(platform) || includedAccounts.length !== 1)
+                ) {
+                    return sendJson(res, 400, { error: '请选择一个账号和一个登录端。' })
+                }
+                loginPreparation.start(includedAccounts, platform)
                 return sendJson(res, 202, { count: includedAccounts.length })
             }
             if (method === 'GET' && pathname === '/login/challenge') {

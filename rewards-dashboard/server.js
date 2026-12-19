@@ -579,7 +579,8 @@ async function waitForCompletedBotToIdle(runtime) {
 async function forwardRequest(runtime, res, method, apiPath, body, retryCompletedStart = true) {
     const { client } = runtime
     try {
-        const data = await client.request(method, apiPath, { body })
+        const verifyingLogin = apiPath.startsWith('/login/challenge/') && body?.action === 'verify'
+        const data = await client.request(method, apiPath, { body, ...(verifyingLogin && { timeoutMs: 90000 }) })
         return sendJson(res, 200, data ?? {})
     } catch (e) {
         const status = e.statusCode || 502
@@ -1205,8 +1206,22 @@ async function handleApi(req, res, url) {
         }
     }
 
-    if (pathname === '/api/login/prepare' && method === 'POST') {
-        return forward(res, 'POST', '/login/prepare', await readJsonBody(req))
+    const loginChallengePath = /^\/api\/login\/challenge(?:\/[a-f0-9-]{36})?$/.test(pathname)
+    if (
+        (pathname === '/api/login/prepare' && method === 'POST') ||
+        (loginChallengePath && ['GET', 'POST'].includes(method))
+    ) {
+        const body = method === 'POST' ? await readJsonBody(req) : undefined
+        if (loginChallengePath || body?.platform !== undefined) {
+            res.setHeader('Cache-Control', 'no-store')
+            if (!DASHBOARD_AUTH_ENABLED) return sendJson(res, 403, { error: '请先启用面板登录认证。' })
+            const origin = req.headers.origin || req.headers.referer
+            const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.host || '')
+            if (!local && !req.socket.encrypted && !origin?.startsWith('https://')) {
+                return sendJson(res, 403, { error: '请通过 HTTPS 或本机 SSH 转发打开面板，再进行微软登录。' })
+            }
+        }
+        return forward(res, method, pathname.slice(4), body)
     }
 
     // control

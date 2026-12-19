@@ -65,6 +65,9 @@ export const api = {
             runs: (limit = 100, offset = 0) => get(`/api/runs?limit=${limit}&offset=${offset}`),
             logs: (limit = 500) => get(`/api/logs?limit=${limit}`),
             prepareLogin: (body = {}) => call('POST', '/api/login/prepare', body, false, id),
+            loginChallenge: () => get('/api/login/challenge'),
+            interactLogin: (challenge, body) =>
+                call('POST', `/api/login/challenge/${encodeURIComponent(challenge)}`, body, false, id),
             control: (action, body = {}) => call('POST', `/api/control/${action}`, body, false, id),
             deleteDashboardAccount: email =>
                 call('DELETE', `/api/dashboard-accounts/${encodeURIComponent(email)}`, undefined, false, id)

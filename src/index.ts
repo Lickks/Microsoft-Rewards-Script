@@ -719,13 +719,13 @@ export class MicrosoftRewardsBot {
         return workers.doPunchCards || workers.doVisualSearch || (workers.doDesktopSearch && !experimental.apiSearch)
     }
 
-    async openLoginPage(account: Account, isMobile: boolean): Promise<Page> {
+    async openLoginPage(account: Account, isMobile: boolean, fresh = false): Promise<Page> {
         this.accountLocale = resolveAccountLocale(
             account,
             account.geoLocale === 'auto' ? loadResolvedRegion(this.config.sessionPath, account.email) : undefined
         )
         const { context } = await executionContext.run({ isMobile, account }, () =>
-            this.browserFactory.createBrowser(account)
+            this.browserFactory.createBrowser(account, fresh)
         )
         try {
             return await context.newPage()
@@ -733,6 +733,13 @@ export class MicrosoftRewardsBot {
             await this.browser.func.closeBrowser(context, account.email, false)
             throw error
         }
+    }
+
+    async verifyMobileAppLogin(page: Page, account: Account): Promise<boolean> {
+        this.http = new HttpClient(account.proxy, { 'Accept-Language': this.accountLocale.acceptLanguage }, true)
+        return executionContext.run({ isMobile: true, account }, async () =>
+            Boolean(await this.login.getAppAccessToken(page, account.email))
+        )
     }
 
     async verifyLoginHttp(account: Account): Promise<void> {

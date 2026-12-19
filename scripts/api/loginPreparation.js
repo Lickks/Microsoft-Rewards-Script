@@ -69,7 +69,8 @@ export class LoginPreparation {
         }
     }
 
-    start(accounts) {
+    start(accounts, platform) {
+        if (platform && this.running) throw failure('LOGIN_CONFLICT', '请先完成当前登录。')
         if (this.checking) throw failure('LOGIN_CONFLICT', '正在核验账号，请等待本轮核验结束。')
         const revision = this.configRevision()
         if (!revision) throw failure('LOGIN_CONFLICT', '无法读取运行配置，请检查后重试。')
@@ -97,11 +98,15 @@ export class LoginPreparation {
         for (const account of accounts) {
             if (['needsLogin', 'waiting'].includes(this.status(account.index, revision).state)) continue
             const savedPlatforms = stored.get(account.email.toLowerCase()) ?? new Set()
+            const previous = this.status(account.index, revision)
             this.accounts.set(account.index, { state: 'queued', hasStoredSession: savedPlatforms.size > 0 })
             pending.push({
                 ...account,
                 runtime: runtimeAccounts.find(candidate => candidate.email === account.email),
-                savedPlatforms
+                savedPlatforms,
+                platform,
+                wasReady: previous.state === 'ready',
+                appAuthorized: previous.appAuthorized
             })
         }
         if (pending.length) void this.prepare(() => new MicrosoftRewardsBot(config), pending)
@@ -123,7 +128,7 @@ export class LoginPreparation {
     }
 
     async checkAccount(createBot, account) {
-        const { index, savedPlatforms } = account
+        const { index, savedPlatforms, platform: requestedPlatform } = account
         const hasStoredSession = savedPlatforms.size > 0
         this.accounts.set(index, { state: 'checking', hasStoredSession, network: { http: 'checking' } })
         try {
@@ -141,8 +146,8 @@ export class LoginPreparation {
                 return
             }
             const platforms = bot.needsDesktopLogin() ? ['mobile', 'desktop'] : ['mobile']
-            const missing = []
-            for (const platform of platforms) {
+            const missing = requestedPlatform ? [requestedPlatform] : []
+            for (const platform of requestedPlatform ? [] : platforms) {
                 if (!savedPlatforms.has(platform)) {
                     missing.push(platform)
                     continue
@@ -209,10 +214,30 @@ export class LoginPreparation {
                 const { createBot, account, platforms } = this.loginQueue.shift()
                 try {
                     const bot = createBot()
-                    for (const platform of platforms) await this.signIn(bot, account, platform)
-                    this.accounts.set(account.index, { state: 'ready', network: { http: 'ok', browser: 'ok' } })
+                    let appAuthorized = account.appAuthorized
+                    for (const platform of platforms) {
+                        const result = await this.signIn(bot, account, platform)
+                        if (result !== undefined) appAuthorized = result
+                    }
+                    const otherPlatformsReady =
+                        !account.platform ||
+                        account.wasReady ||
+                        (account.platform === 'mobile' && !bot.needsDesktopLogin())
+                    this.accounts.set(account.index, {
+                        state: otherPlatformsReady ? 'ready' : 'pending',
+                        network: { http: 'ok', browser: 'ok' },
+                        ...(appAuthorized !== undefined && { appAuthorized })
+                    })
                 } catch (error) {
-                    this.block(account.index, error)
+                    if (account.platform && account.wasReady) {
+                        this.accounts.set(account.index, {
+                            state: 'ready',
+                            appAuthorized: account.appAuthorized,
+                            reason: error instanceof Error ? error.message : String(error)
+                        })
+                    } else {
+                        this.block(account.index, error)
+                    }
                 }
             }
         } finally {
@@ -221,9 +246,9 @@ export class LoginPreparation {
         }
     }
 
-    async openBrowser(bot, account, mobile) {
+    async openBrowser(bot, account, mobile, fresh = false) {
         try {
-            return await bot.openLoginPage(account.runtime, mobile)
+            return await bot.openLoginPage(account.runtime, mobile, fresh)
         } catch {
             throw new Error('无法启动用于核验的浏览器。')
         }
@@ -253,8 +278,9 @@ export class LoginPreparation {
             hasStoredSession: status.hasStoredSession,
             network: { http: 'ok' }
         })
-        const page = await this.openBrowser(bot, account, mobile)
+        const page = await this.openBrowser(bot, account, mobile, Boolean(account.platform))
         const context = page.context()
+        let appAuthorized
         try {
             await this.navigateLogin(page, account.index)
             const verify = async isActive => {
@@ -264,6 +290,9 @@ export class LoginPreparation {
                     if (!response?.ok() || new URL(probe.url()).hostname !== 'rewards.bing.com') return false
                     if (!(await hasRewardsSession(probe, bot.config.browserChannel))) return false
                     if (!(await verifyAccountProfile(probe, account.email))) return false
+                    if (mobile && account.platform === 'mobile') {
+                        appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
+                    }
                     const storage = await context.storageState()
                     if (isActive && !isActive()) return false
                     saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
@@ -274,6 +303,7 @@ export class LoginPreparation {
             }
             this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
             await this.waitForAI(context, account, platform, verify)
+            return appAuthorized
         } finally {
             await bot.browser.func.closeBrowser(context, account.email, false)
         }

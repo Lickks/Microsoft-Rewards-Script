@@ -2116,6 +2116,8 @@ tbody tr:hover {
 .acc-detail-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--space-10);
     justify-self: end;
 }
@@ -3943,4 +3945,36 @@ tbody tr:hover {
 }
 .act-notice--info > .ph {
     color: var(--accent);
+}
+
+.account-login-dialog {
+    background: var(--surface);
+    color: var(--text);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius-lg);
+    max-width: min(95vw, 62rem);
+    max-height: 92vh;
+    padding: var(--space-16);
+}
+
+.account-login-dialog img {
+    max-width: 100%;
+    max-height: 60vh;
+    width: auto;
+    height: auto;
+    cursor: crosshair;
+    border: var(--border-width) solid var(--border);
+}
+
+.account-login-dialog form:not([hidden]),
+.account-login-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+    margin-top: var(--space-12);
+}
+
+.account-login-dialog input {
+    max-width: 100%;
 }

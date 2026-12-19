@@ -77,6 +77,26 @@ test('classifies network errors without sending a saved session to AI login', as
     assert.throws(() => preparation.assertReady([accounts[0]]), { code: 'LOGIN_NOT_READY' })
 })
 
+test('explicit re-login opens only the selected platform even with an existing session', async () => {
+    for (const platform of ['mobile', 'desktop']) {
+        const preparation = new LoginPreparation(() => 'current')
+        preparation.revision = 'current'
+        preparation.checkStoredSession = async () => assert.fail('explicit re-login must open a fresh session')
+        const finished = Promise.withResolvers()
+        preparation.onIdle = () => finished.resolve()
+        const opened = []
+        preparation.signIn = async (_, account, actualPlatform) => {
+            opened.push([account.index, actualPlatform])
+            return actualPlatform === 'mobile' ? false : undefined
+        }
+        await preparation.prepare(createBot, [{ ...accounts[0], platform, wasReady: true }])
+        await finished.promise
+        assert.deepEqual(opened, [[accounts[0].index, platform]])
+        assert.equal(preparation.status(accounts[0].index).state, 'ready')
+        assert.equal(preparation.status(accounts[0].index).appAuthorized, platform === 'mobile' ? false : undefined)
+    }
+})
+
 test('AI operations are tied to the current challenge and verification gates completion', async () => {
     const preparation = new LoginPreparation(() => 'current')
     let loggedIn = false

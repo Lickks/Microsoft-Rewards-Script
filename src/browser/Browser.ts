@@ -49,7 +49,7 @@ class Browser {
         this.userAgentManager = new UserAgentManager(bot)
     }
 
-    async createBrowser(account: Account): Promise<BrowserCreationResult> {
+    async createBrowser(account: Account, fresh = false): Promise<BrowserCreationResult> {
         const channel = this.bot.config.browserChannel ?? 'chromium'
         const useObscura = channel === 'obscura'
         const headless = useObscura || this.bot.config.headless
@@ -134,15 +134,18 @@ class Browser {
 
         try {
             const session = loadSession(this.bot.config.sessionPath, account.email, this.bot.isMobile)
+            const storageState = fresh ? null : session?.storageState
 
-            if (session?.storageState) {
+            if (session && storageState) {
                 const ageMinutes = Math.max(0, Math.floor((Date.now() - session.updatedAt) / 60000))
                 this.bot.logger.info(
                     this.bot.isMobile,
                     'SESSION',
-                    `正在恢复已保存的浏览器会话 | Cookie数=${session.storageState.cookies.length} | origins=${session.storageState.origins.length} | 已保存分钟数=${ageMinutes}` +
+                    `正在恢复已保存的浏览器会话 | Cookie数=${storageState.cookies.length} | origins=${storageState.origins.length} | 已保存分钟数=${ageMinutes}` +
                         (session.expiredCookiesRemoved ? ` | 已清除过期Cookie=${session.expiredCookiesRemoved}` : '')
                 )
+            } else if (fresh) {
+                this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在打开新的登录会话')
             } else {
                 this.bot.logger.info(this.bot.isMobile, 'SESSION', '未找到已保存的浏览器会话；可能需要登录')
             }
@@ -166,7 +169,7 @@ class Browser {
                     locale: this.bot.accountLocale.locale,
                     viewport: { width: 1920, height: 1080 },
                     // Restore cookies
-                    ...(session?.storageState ? { storageState: session.storageState } : {}),
+                    ...(storageState ? { storageState } : {}),
                     // headless 下真 Edge 的 UA 带 HeadlessChrome 标记，用修正后的真实 UA 覆盖
                     ...(headless && { userAgent: await this.resolveNativeUserAgent(browser) })
                 })
@@ -196,7 +199,7 @@ class Browser {
                         permissions: [],
                         ignoreHTTPSErrors: ignoreCertificateErrors,
                         // Restore cookies
-                        ...(session?.storageState ? { storageState: session.storageState } : {}),
+                        ...(storageState ? { storageState } : {}),
                         ...(this.bot.isMobile
                             ? {
                                   isMobile: true,
@@ -229,7 +232,7 @@ class Browser {
 
             context.setDefaultTimeout(this.bot.utils.stringToNumber(this.bot.config?.globalTimeout ?? 30000))
 
-            if (shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
+            if (!fresh && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
                 saveFingerprint(this.bot.config.sessionPath, account.email, this.bot.isMobile, fingerprint)
             }
 

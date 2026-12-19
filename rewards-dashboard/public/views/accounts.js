@@ -1,4 +1,5 @@
 import * as U from '../util.js'
+import { openAccountLogin } from './accountLogin.js'
 import { combineAccounts, loadServers } from '../serverViews.js'
 import {
     renderActivity,
@@ -291,7 +292,19 @@ function renderAccountPanel(a, live) {
         blocked: '核验受阻'
     }
     const platform = login?.platform === 'mobile' ? '移动端' : login?.platform === 'desktop' ? '桌面端' : ''
-    const loginLabel = login ? [loginLabels[login.state], platform, login.reason].filter(Boolean).join(' · ') : ''
+    const appLogin = login?.appAuthorized === undefined ? '' : login.appAuthorized ? '移动应用已授权' : '移动应用未授权'
+    const loginLabel = login
+        ? [loginLabels[login.state], platform, appLogin, login.reason].filter(Boolean).join(' · ')
+        : ''
+    const loginButtons =
+        login && a.configured && Number.isInteger(a.index)
+            ? ['desktop', 'mobile']
+                  .map(
+                      value =>
+                          `<button type="button" class="btn btn-small" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${!usable || running || ['queued', 'checking', 'needsLogin', 'waiting'].includes(login.state) ? 'disabled' : ''}>${value === 'mobile' ? '移动端登录' : '桌面端登录'}</button>`
+                  )
+                  .join('')
+            : ''
     const runButton =
         a.configured && Number.isInteger(a.index)
             ? `<button type="button" class="btn btn-primary btn-small acc-run-button" data-run-account="${U.escapeAttr(a.key)}" aria-label="仅运行 ACCOUNT_${a.index}" ${
@@ -396,7 +409,7 @@ function renderAccountPanel(a, live) {
             ${loginLabel ? `<span class="hint">${U.escapeHtml(loginLabel)}</span>` : ''}
           </div>
         </div>
-        <span class="acc-detail-actions">${selectCheckbox}${runButton}</span>
+        <span class="acc-detail-actions">${selectCheckbox}${loginButtons}${runButton}</span>
       </div>
       <div class="panel-body account-detail-body" id="${detailsId}" ${isExpanded ? '' : 'hidden'}>
         ${detailGroups(a, protection)}
@@ -443,6 +456,13 @@ function render(root) {
         btn.addEventListener('click', () => {
             const account = accounts.find(a => a.key === btn.dataset.runAccount)
             if (account) runAccount(account)
+        })
+    )
+
+    container.querySelectorAll('button[data-login-account]').forEach(btn =>
+        btn.addEventListener('click', () => {
+            const account = accounts.find(a => a.key === btn.dataset.loginAccount)
+            if (account) void openAccountLogin(account, btn.dataset.platform, context)
         })
     )
 
