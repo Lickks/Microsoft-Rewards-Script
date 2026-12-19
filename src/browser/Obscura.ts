@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +37,12 @@ export async function launchObscura(proxy?: BrowserProxy) {
             )
         )
     )
-    const child = spawn(executable, ['serve', '--host', '127.0.0.1', '--port', '0', '--ready-file', readyFile], {
+    const args = ['serve', '--host', '127.0.0.1', '--port', '0', '--ready-file', readyFile]
+    const defaultFontDir = '/usr/share/fonts/truetype/wqy'
+    const fontDir = process.env.OBSCURA_FONT_DIR || (existsSync(defaultFontDir) ? defaultFontDir : undefined)
+    if (fontDir) args.push('--font-dir', fontDir)
+
+    const child = spawn(executable, args, {
         env: { ...env, OBSCURA_PROXY: proxyUrl?.href, OBSCURA_CDP_TOKEN: token },
         stdio: 'ignore',
         windowsHide: true

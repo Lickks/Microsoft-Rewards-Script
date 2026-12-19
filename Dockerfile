@@ -76,6 +76,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation \
     fonts-noto-core \
     fonts-noto-color-emoji \
+    fonts-wqy-zenhei \
     fonts-freefont-ttf \
     fonts-droid-fallback \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
