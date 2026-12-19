@@ -135,6 +135,10 @@ export class Logger {
         return this.baseLog('info', isMobile, title, message, color)
     }
 
+    progress(isMobile: Platform, title: string, message: string) {
+        return this.baseLog('info', isMobile, title, message, undefined, false)
+    }
+
     warn(isMobile: Platform, title: string, message: string | Error, color?: ColorKey) {
         return this.baseLog('warn', isMobile, title, message, color)
     }
@@ -152,7 +156,8 @@ export class Logger {
         isMobile: Platform,
         title: string,
         message: string | Error,
-        color?: ColorKey
+        color?: ColorKey,
+        notify = true
     ): void {
         const config = this.bot.config
         if (level === 'debug' && !config.debugLogs && !process.argv.includes('-dev')) return
@@ -173,7 +178,6 @@ export class Logger {
         }
 
         const consoleAllowed = this.shouldPassFilter(config.consoleLogFilter, level, cleanMsg)
-        const webhookAllowed = this.shouldPassFilter(config.webhook.webhookLogFilter, level, cleanMsg)
 
         if (consoleAllowed) {
             let logColor: ColorKey | undefined = color
@@ -187,7 +191,8 @@ export class Logger {
             consoleOut(level, consoleStr, getColorFn(logColor))
         }
 
-        if (!webhookAllowed || level === 'debug') return
+        if (!notify || level === 'debug' || !this.shouldPassFilter(config.webhook.webhookLogFilter, level, cleanMsg))
+            return
 
         const hasWebhook = Boolean(
             (config.webhook.discord?.enabled && config.webhook.discord.url) ||

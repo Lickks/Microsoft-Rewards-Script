@@ -1065,7 +1065,7 @@ export class MicrosoftRewardsBot {
                         if (await this.activities.doAppPromotions(appData)) await this.gapBetweenWorkers()
                     }
                     if (appAvailable && this.config.workers.doReadToEarn) {
-                        if (await this.activities.doReadToEarn()) await this.gapBetweenWorkers()
+                        if (await this.activities.doReadToEarn(appEarnable?.readToEarn)) await this.gapBetweenWorkers()
                     }
 
                     if (doMobileSearch) mobilePoints = await this.searchManager.searchMobile(account, reportIncomplete)
@@ -1090,7 +1090,7 @@ export class MicrosoftRewardsBot {
                         if (await this.activities.doAppPromotions(appData)) await this.gapBetweenWorkers()
                     }
                     if (appAvailable && this.config.workers.doReadToEarn) {
-                        if (await this.activities.doReadToEarn()) await this.gapBetweenWorkers()
+                        if (await this.activities.doReadToEarn(appEarnable?.readToEarn)) await this.gapBetweenWorkers()
                     }
                     if (this.config.workers.doPunchCards) {
                         if (await this.activities.doPunchCardsMobile(data)) await this.gapBetweenWorkers()

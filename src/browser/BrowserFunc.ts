@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { SearchProgress } from '../functions/activities/search/SearchProgress'
 import { resolveCheckInState } from '../functions/activities/app/CheckInState'
+import { READ_TO_EARN_OFFER_ID } from '../functions/activities/app/ReadToEarn'
 import { URLs } from '../constants/urls'
 import { BING_APP_USER_AGENT } from '../constants/userAgents'
 import type { BrowserContext, Cookie, Page } from 'patchright'
@@ -189,7 +190,7 @@ export default class BrowserFunc {
                     Referer: `${URLs.bing.origin}/`,
                     Origin: URLs.bing.origin
                 },
-                retries: 0
+                retries: 2
             })
 
             const detection = detectFlyoutBotWarning(response.data)
@@ -337,8 +338,6 @@ export default class BrowserFunc {
 
     async getAppEarnablePoints(): Promise<AppEarnablePoints> {
         try {
-            const eligibleOffers = ['ENUS_readarticle3_30points', 'Gamification_Sapphire_DailyCheckIn']
-
             const request: HttpRequestConfig = {
                 url: URLs.platform.me('SAAndroid'),
                 method: 'GET',
@@ -351,26 +350,25 @@ export default class BrowserFunc {
             }
 
             const response = await this.bot.http.request<AppUserData>(request)
-            const userData: AppUserData = response.data
-            this.bot.recordPointBalance(userData.response?.balance)
-            const eligibleActivities = userData.response.promotions.filter(x =>
-                eligibleOffers.includes(x.attributes.offerid ?? '')
-            )
-
-            let readToEarn = 0
-
-            for (const item of eligibleActivities) {
-                const attrs = item.attributes
-
-                if (attrs.type === 'msnreadearn') {
-                    const pointMax = parseInt(attrs.pointmax ?? '0')
-                    const pointProgress = parseInt(attrs.pointprogress ?? '0')
-                    readToEarn = Math.max(0, pointMax - pointProgress)
-                }
+            this.bot.recordPointBalance(response.data.response?.balance)
+            const promotions = response.data.response.promotions
+            const readOffer = promotions.find(item => item.attributes.offerid === READ_TO_EARN_OFFER_ID)?.attributes
+            const pointMax = Number(String(readOffer?.pointmax ?? '').trim() || NaN)
+            const pointProgress = Number(String(readOffer?.pointprogress ?? '').trim() || NaN)
+            let readToEarn: number | null = null
+            if (String(readOffer?.complete).toLowerCase() === 'true') {
+                readToEarn = 0
+            } else if (
+                Number.isSafeInteger(pointMax) &&
+                pointMax > 0 &&
+                Number.isSafeInteger(pointProgress) &&
+                pointProgress >= 0
+            ) {
+                readToEarn = Math.max(0, pointMax - pointProgress)
             }
-            const checkInState = resolveCheckInState(userData.response.promotions, this.bot.userData.geoLocale)
+            const checkInState = resolveCheckInState(promotions, this.bot.userData.geoLocale)
             const checkIn = checkInState.remaining
-            const totalEarnablePoints = checkIn === null ? null : readToEarn + checkIn
+            const totalEarnablePoints = checkIn === null ? null : (readToEarn ?? 0) + checkIn
 
             return {
                 readToEarn,
@@ -698,6 +696,56 @@ export default class BrowserFunc {
     private getActivePage(): Page | null {
         const page = this.bot.isMobile ? this.bot.mainMobilePage : this.bot.mainDesktopPage
         return page && !page.isClosed() ? page : null
+    }
+
+    async clickRewardCard(title: string, destination: string): Promise<boolean> {
+        const activePage = this.getActivePage()
+        if (!activePage || !title || !/^https?:\/\//i.test(destination)) return false
+
+        const page = await activePage
+            .context()
+            .newPage()
+            .catch(() => null)
+        if (!page) return false
+
+        const popups: Page[] = []
+        page.on('popup', popup => popups.push(popup))
+
+        try {
+            for (const url of [URLs.rewards.earn, URLs.rewards.dashboard]) {
+                const response = await page
+                    .goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 })
+                    .catch(() => null)
+                if (!response?.ok() || new URL(page.url()).origin !== URLs.rewards.origin) continue
+
+                const card = page
+                    .locator(`main a[href=${JSON.stringify(destination)}]:visible`)
+                    .filter({ has: page.getByText(title, { exact: true }) })
+                const visible = await card.waitFor({ state: 'visible', timeout: 5000 }).then(
+                    () => true,
+                    () => false
+                )
+                if (!visible) continue
+
+                const action = page
+                    .waitForResponse(
+                        result =>
+                            result.request().method() === 'POST' &&
+                            new URL(result.url()).origin === URLs.rewards.origin &&
+                            Boolean(result.request().headers()['next-action']),
+                        { timeout: 8000 }
+                    )
+                    .catch(() => null)
+                await card.click({ timeout: 5000 })
+                await action
+                await this.synchronizeActiveBrowserCookies('URL-REWARD')
+                return true
+            }
+            return false
+        } finally {
+            await page.close().catch(() => {})
+            await Promise.allSettled(popups.map(popup => popup.close()))
+        }
     }
 
     async getRewardsPageHtml(url: string, route: string): Promise<string | null> {
