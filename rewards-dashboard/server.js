@@ -1215,11 +1215,6 @@ async function handleApi(req, res, url) {
         if (loginChallengePath || body?.platform !== undefined) {
             res.setHeader('Cache-Control', 'no-store')
             if (!DASHBOARD_AUTH_ENABLED) return sendJson(res, 403, { error: '请先启用面板登录认证。' })
-            const origin = req.headers.origin || req.headers.referer
-            const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.host || '')
-            if (!local && !req.socket.encrypted && !origin?.startsWith('https://')) {
-                return sendJson(res, 403, { error: '请通过 HTTPS 或本机 SSH 转发打开面板，再进行微软登录。' })
-            }
         }
         return forward(res, method, pathname.slice(4), body)
     }
