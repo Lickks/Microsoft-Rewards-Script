@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { loadAccounts } from './accounts.js'
+import { LoginLiveView } from './loginLiveView.js'
 
 const require = createRequire(import.meta.url)
 const LOGIN_URL = 'https://rewards.bing.com/auth/login'
@@ -28,40 +29,6 @@ function currentPage(context) {
         throw failure('LOGIN_CONFLICT', '登录页面已离开受支持的微软站点。')
     }
     return { page, host: url.hostname }
-}
-
-async function liveLoginFrame(challenge, page, host, previousFrame) {
-    if (!challenge.live) throw failure('LOGIN_CONFLICT', '此登录任务没有面板直播画面。')
-    const viewport = page.viewportSize()
-    if (!viewport) throw failure('LOGIN_CONFLICT', '无法获取登录窗口大小。')
-    if (challenge.stream?.page !== page) {
-        await challenge.stream?.client.detach().catch(() => {})
-        const client = await challenge.context.newCDPSession(page)
-        const stream = { page, client, frame: null }
-        challenge.stream = stream
-        client.on('Page.screencastFrame', ({ data, sessionId }) => {
-            stream.frame = { image: data, id: ++challenge.frameId }
-            void client.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
-        })
-        try {
-            await client.send('Page.startScreencast', {
-                format: 'jpeg',
-                quality: 80,
-                maxWidth: viewport.width,
-                maxHeight: viewport.height
-            })
-        } catch (error) {
-            await client.detach().catch(() => {})
-            challenge.stream = null
-            throw error
-        }
-    }
-    const frame = challenge.stream.frame
-    return {
-        host,
-        viewport,
-        ...(frame && frame.id !== previousFrame && { frame })
-    }
 }
 
 export class LoginPreparation {
@@ -356,9 +323,22 @@ export class LoginPreparation {
     waitForAI(context, account, platform, verify, live = false) {
         return new Promise((resolve, reject) => {
             const expiresAt = Date.now() + CHALLENGE_TIMEOUT_MS
+            const liveView = live
+                ? new LoginLiveView(
+                      context,
+                      () => {
+                          try {
+                              return currentPage(context)
+                          } catch {
+                              return null
+                          }
+                      },
+                      `ACCOUNT_${account.index} ${platform}`
+                  )
+                : null
             const finish = error => {
                 clearTimeout(timer)
-                void this.challenge?.stream?.client.detach().catch(() => {})
+                liveView?.close()
                 this.challenge = null
                 if (error) reject(error)
                 else resolve()
@@ -374,9 +354,7 @@ export class LoginPreparation {
                 verify,
                 finish,
                 busy: false,
-                live,
-                frameId: 0,
-                stream: null
+                liveView
             }
         })
     }
@@ -387,11 +365,29 @@ export class LoginPreparation {
         return { id, accountIndex, email, platform, expiresAt }
     }
 
-    async interact(id, command) {
+    getChallenge(id) {
         const challenge = this.challenge
         if (!challenge || challenge.id !== id || challenge.expiresAt <= Date.now()) {
             throw failure('LOGIN_CONFLICT', '这次登录已结束或已过期。')
         }
+        return challenge
+    }
+
+    async openLiveView(challenge) {
+        const { liveView, context } = challenge
+        if (!liveView) throw failure('LOGIN_CONFLICT', '此登录任务没有面板直播画面。')
+        const { page, host } = currentPage(context)
+        try {
+            await liveView.open(page)
+        } catch {
+            throw failure('LOGIN_CONFLICT', '无法开启登录画面，请重新打开登录。')
+        }
+        this.getChallenge(challenge.id)
+        return { liveView, page, host }
+    }
+
+    async interact(id, command) {
+        const challenge = this.getChallenge(id)
         if (challenge.busy) throw failure('LOGIN_CONFLICT', '上一个登录操作正在执行。')
         challenge.busy = true
         try {
@@ -400,6 +396,7 @@ export class LoginPreparation {
                 return { cancelled: true }
             }
             if (command.action === 'verify') {
+                if (challenge.liveView) challenge.liveView.verifying = true
                 const isActive = () => this.challenge === challenge && challenge.expiresAt > Date.now()
                 if (!(await challenge.verify(isActive).catch(() => false))) {
                     throw failure('LOGIN_CONFLICT', '尚未确认 Rewards 会话和账号身份，请检查登录页面。')
@@ -410,10 +407,18 @@ export class LoginPreparation {
             }
             const { page, host } = currentPage(challenge.context)
             switch (command.action) {
-                case 'frame':
-                    return await liveLoginFrame(challenge, page, host, command.previousFrame)
+                case 'frame': {
+                    const { liveView } = await this.openLiveView(challenge)
+                    const frame = liveView.frame?.frame
+                    return {
+                        host,
+                        viewport: page.viewportSize(),
+                        ...(frame && frame.id !== command.previousFrame && { frame })
+                    }
+                }
                 case 'wheel':
-                    if (!challenge.live || !Number.isInteger(command.deltaY) || Math.abs(command.deltaY) > 1500) break
+                    if (!challenge.liveView || !Number.isInteger(command.deltaY) || Math.abs(command.deltaY) > 1500)
+                        break
                     await page.mouse.wheel(0, command.deltaY)
                     return { ok: true }
                 case 'view': {
@@ -474,6 +479,7 @@ export class LoginPreparation {
             throw failure('LOGIN_CONFLICT', '无法操作当前登录页面，请刷新登录画面后重试。')
         } finally {
             challenge.busy = false
+            if (challenge.liveView) challenge.liveView.verifying = false
         }
     }
 }

@@ -379,6 +379,50 @@ function handleEventStream(req, res, url) {
     req.on('error', cleanup)
 }
 
+function handleLoginStream(res, liveView) {
+    if (res.destroyed) return
+    res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store, no-transform',
+        'X-Accel-Buffering': 'no'
+    })
+    res.flushHeaders()
+
+    const write = (event, data) => {
+        if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    }
+    let lastFrameId
+    const sendFrame = data => {
+        if (!data || res.writableNeedDrain || data.frame.id === lastFrameId) return
+        lastFrameId = data.frame.id
+        write('frame', data)
+    }
+    const sendLatest = () => sendFrame(liveView.frame)
+    const sendNetwork = data => write('network', data)
+    const unavailable = () => write('unavailable', {})
+    const ended = () => {
+        write('ended', {})
+        res.end()
+    }
+    const keepAlive = setInterval(() => {
+        if (!res.writableNeedDrain && !res.writableEnded) res.write(': ping\n\n')
+    }, 15000)
+    liveView.on('frame', sendFrame)
+    liveView.on('network', sendNetwork)
+    liveView.on('unavailable', unavailable)
+    liveView.on('ended', ended)
+    res.on('drain', sendLatest)
+    res.once('close', () => {
+        clearInterval(keepAlive)
+        liveView.off('frame', sendFrame)
+        liveView.off('network', sendNetwork)
+        liveView.off('unavailable', unavailable)
+        liveView.off('ended', ended)
+    })
+    if (liveView.network) sendNetwork(liveView.network)
+    sendLatest()
+}
+
 const requestHandler = async (req, res) => {
     let url
     try {
@@ -545,6 +589,12 @@ const requestHandler = async (req, res) => {
                     preparing: loginPreparation.running,
                     challenge: loginPreparation.describe()
                 })
+            }
+            const loginStreamPath = /^\/login\/challenge\/([a-f0-9-]{36})\/stream$/.exec(pathname)
+            if (method === 'GET' && loginStreamPath) {
+                const challenge = loginPreparation.getChallenge(loginStreamPath[1])
+                const { liveView } = await loginPreparation.openLiveView(challenge)
+                return handleLoginStream(res, liveView)
             }
             const challengePath = /^\/login\/challenge\/([a-f0-9-]{36})$/.exec(pathname)
             if (method === 'POST' && challengePath) {

@@ -66,6 +66,10 @@ export const api = {
             logs: (limit = 500) => get(`/api/logs?limit=${limit}`),
             prepareLogin: (body = {}) => call('POST', '/api/login/prepare', body, false, id),
             loginChallenge: () => get('/api/login/challenge'),
+            openLoginStream: challenge =>
+                new globalThis.EventSource(
+                    `/api/login/challenge/${encodeURIComponent(challenge)}/stream?serverId=${encodeURIComponent(id)}`
+                ),
             interactLogin: (challenge, body) =>
                 call('POST', `/api/login/challenge/${encodeURIComponent(challenge)}`, body, false, id),
             control: (action, body = {}) => call('POST', `/api/control/${action}`, body, false, id),

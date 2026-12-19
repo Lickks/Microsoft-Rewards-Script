@@ -139,12 +139,12 @@ class ControlApiClient {
         })
     }
 
-    sse({ replay = 200, lastEventId = null, signal = undefined } = {}) {
+    sse({ replay = 200, lastEventId = null, signal = undefined, pathAndQuery = null } = {}) {
         return new Promise((resolve, reject) => {
             const q = new URLSearchParams({ replay: String(replay) })
             let target
             try {
-                target = this._target(`/events?${q.toString()}`)
+                target = this._target(pathAndQuery ?? `/events?${q.toString()}`)
             } catch (e) {
                 return reject(new ApiError(`Bad Control API URL: ${this.redact(e.message)}`))
             }
@@ -161,7 +161,7 @@ class ControlApiClient {
                 if ((res.statusCode || 0) !== 200) {
                     res.resume()
                     return reject(
-                        new ApiError(`Control API /events -> ${res.statusCode}`, {
+                        new ApiError(`Control API ${target.pathname} -> ${res.statusCode}`, {
                             statusCode: res.statusCode
                         })
                     )

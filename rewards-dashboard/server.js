@@ -1207,6 +1207,24 @@ async function handleApi(req, res, url) {
     }
 
     const loginChallengePath = /^\/api\/login\/challenge(?:\/[a-f0-9-]{36})?$/.test(pathname)
+    if (method === 'GET' && /^\/api\/login\/challenge\/[a-f0-9-]{36}\/stream$/.test(pathname)) {
+        if (!DASHBOARD_AUTH_ENABLED) return sendJson(res, 403, { error: '请先启用面板登录认证。' })
+        res.setHeader('Cache-Control', 'no-store, no-transform')
+        const stream = await client.sse({ pathAndQuery: pathname.slice(4) }).catch(error => {
+            if (!res.destroyed) sendJson(res, error.statusCode || 502, { error: '无法连接登录画面。' })
+        })
+        if (!stream) return
+        const { res: upstream } = stream
+        if (res.destroyed) return upstream.destroy()
+        res.once('close', () => upstream.destroy())
+        upstream.on('error', () => res.destroy())
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'X-Accel-Buffering': 'no'
+        })
+        res.flushHeaders()
+        return upstream.pipe(res)
+    }
     if (
         (pathname === '/api/login/prepare' && method === 'POST') ||
         (loginChallengePath && ['GET', 'POST'].includes(method))

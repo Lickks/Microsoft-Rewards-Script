@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
 import { LoginPreparation } from './loginPreparation.js'
 
@@ -126,4 +127,71 @@ test('AI operations are tied to the current challenge and verification gates com
     }
     assert.equal(preparation.describe(), null)
     await assert.rejects(preparation.interact(id, { action: 'text', text: 'stale' }), { code: 'LOGIN_CONFLICT' })
+})
+
+test('manual login pushes the latest frame without holding up clicks and reports sign-in request failures', async () => {
+    const preparation = new LoginPreparation(() => 'current')
+    const client = new EventEmitter()
+    const commands = []
+    client.send = async (method, args) => commands.push([method, args])
+    client.detach = async () => commands.push(['detach'])
+    const context = new EventEmitter()
+    const clicks = []
+    const page = Object.assign(new EventEmitter(), {
+        url: () => 'https://login.live.com/',
+        viewportSize: () => ({ width: 400, height: 800 }),
+        mouse: { click: async (...coordinates) => clicks.push(coordinates) }
+    })
+    context.pages = () => [page]
+    context.newCDPSession = async () => client
+
+    const waiting = preparation.waitForAI(context, accounts[0], 'mobile', async () => true, true)
+    const challenge = preparation.getChallenge(preparation.describe().id)
+    const { liveView } = await preparation.openLiveView(challenge)
+    try {
+        const firstFrame = once(liveView, 'frame')
+        client.emit('Page.screencastFrame', { data: 'outdated-image', sessionId: 1 })
+        client.emit('Page.screencastFrame', { data: 'latest-image', sessionId: 2 })
+        await preparation.interact(challenge.id, { action: 'click', x: 50, y: 60 })
+        assert.deepEqual(clicks, [[50, 60]])
+        assert.equal(liveView.frame, null)
+        assert.deepEqual(await firstFrame, [
+            {
+                host: 'login.live.com',
+                viewport: { width: 400, height: 800 },
+                frame: { image: 'latest-image', id: 1 }
+            }
+        ])
+        assert.deepEqual(
+            commands.filter(([method]) => method === 'Page.screencastFrameAck').map(([, value]) => value.sessionId),
+            [1, 2]
+        )
+
+        const network = []
+        liveView.on('network', state => network.push(state))
+        const request = {
+            method: () => 'POST',
+            url: () => 'https://login.live.com/GetCredentialType.srf?secret=fixture',
+            frame: () => ({ page: () => page }),
+            failure: () => ({ errorText: 'net::ERR_CONNECTION_RESET' })
+        }
+        context.emit('request', { ...request, url: () => 'https://login.live.com/telemetry' })
+        context.emit('request', request)
+        context.emit('requestfailed', request)
+        assert.deepEqual(network, [
+            { host: 'login.live.com', state: 'pending' },
+            {
+                host: 'login.live.com',
+                state: 'failed',
+                elapsedMs: network[1]?.elapsedMs,
+                error: 'net::ERR_CONNECTION_RESET'
+            }
+        ])
+        assert.ok(Number.isInteger(network[1].elapsedMs))
+    } finally {
+        await preparation.interact(challenge.id, { action: 'verify' })
+        await waiting
+    }
+    assert.equal(context.listenerCount('request'), 0)
+    assert.deepEqual(commands.at(-1), ['detach'])
 })

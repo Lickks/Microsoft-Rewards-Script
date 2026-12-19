@@ -13,6 +13,15 @@ const forwardedKeys = new Set([
 ])
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+function networkText({ host, state, status, error, elapsedMs }) {
+    if (state === 'pending') return '微软正在处理登录请求…'
+    const seconds = (elapsedMs / 1000).toFixed(1)
+    if (state === 'slow') return `微软登录请求已等待 ${seconds} 秒。`
+    if (state === 'received') return `微软已响应（${seconds} 秒），请查看页面。`
+    const reason = status ? `HTTP ${status}` : error || '连接中断'
+    return `微软登录请求失败（${host}，${reason}，${seconds} 秒）。请在微软页面重试。`
+}
+
 export async function openAccountLogin(account, platform, context) {
     const client = context.api.forServer(account.serverId)
     const label = platform === 'mobile' ? '移动端' : '桌面端'
@@ -20,7 +29,9 @@ export async function openAccountLogin(account, platform, context) {
     dialog.className = 'account-login-dialog'
     dialog.innerHTML = `
         <h2></h2>
-        <p role="status">正在打开微软登录页…</p>
+        <p data-page>正在打开微软登录页…</p>
+        <p data-status role="status" hidden></p>
+        <p data-network role="status" hidden></p>
         <div class="account-login-screen" hidden>
             <img alt="微软登录页" draggable="false">
             <textarea aria-label="输入到微软浏览器" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
@@ -30,7 +41,9 @@ export async function openAccountLogin(account, platform, context) {
             <button type="button" class="btn" data-cancel disabled>取消</button>
         </div>`
     dialog.querySelector('h2').textContent = `${label}登录 · ACCOUNT_${account.index}`
-    const status = dialog.querySelector('[role=status]')
+    const page = dialog.querySelector('[data-page]')
+    const status = dialog.querySelector('[data-status]')
+    const network = dialog.querySelector('[data-network]')
     const screen = dialog.querySelector('.account-login-screen')
     const input = screen.querySelector('textarea')
     const image = screen.querySelector('img')
@@ -38,9 +51,15 @@ export async function openAccountLogin(account, platform, context) {
     const cancel = dialog.querySelector('[data-cancel]')
     let challenge
     let viewport
-    let frameId
+    let source
+    let connected = false
     let finishing = false
     let tail = Promise.resolve()
+
+    const setStatus = message => {
+        status.textContent = message
+        status.hidden = !message
+    }
 
     const send = command => {
         const next = tail.then(() => client.interactLogin(challenge.id, command))
@@ -49,30 +68,51 @@ export async function openAccountLogin(account, platform, context) {
     }
 
     const interact = command => {
-        if (!challenge || finishing) return
-        void send(command).catch(error => {
-            status.textContent = error.message
-        })
+        if (!connected || finishing) return
+        const acknowledge = command.action === 'click' || command.key === 'Enter'
+        if (acknowledge) setStatus('正在发送操作…')
+        void send(command)
+            .then(() => {
+                if (acknowledge && !finishing && dialog.open) setStatus('操作已发送到微软页面。')
+            })
+            .catch(error => {
+                if (!finishing && dialog.open) setStatus(error.message)
+            })
     }
 
-    const pollFrames = async () => {
-        while (dialog.open && challenge) {
-            if (!finishing) {
-                try {
-                    const data = await send({ action: 'frame', previousFrame: frameId })
-                    if (data.frame) {
-                        frameId = data.frame.id
-                        viewport = data.viewport
-                        image.src = `data:image/jpeg;base64,${data.frame.image}`
-                        screen.hidden = false
-                        status.textContent = data.host
-                    }
-                } catch (error) {
-                    if (dialog.open && !finishing) status.textContent = error.message
-                    if (error.status === 409) break
-                }
+    const connect = () => {
+        source = client.openLoginStream(challenge.id)
+        source.addEventListener('frame', event => {
+            const data = JSON.parse(event.data)
+            connected = true
+            viewport = data.viewport
+            image.src = `data:image/jpeg;base64,${data.frame.image}`
+            page.textContent = data.host
+            screen.hidden = false
+            screen.inert = finishing
+            verify.disabled = finishing
+        })
+        source.addEventListener('network', event => {
+            network.textContent = networkText(JSON.parse(event.data))
+            network.hidden = false
+        })
+        const disconnect = message => {
+            connected = false
+            screen.inert = true
+            verify.disabled = true
+            page.textContent = message
+        }
+        source.addEventListener('unavailable', () => disconnect('无法显示当前登录页面，请重新打开登录。'))
+        source.addEventListener('ended', () => {
+            source.close()
+            disconnect('登录窗口已结束，请重新打开登录。')
+        })
+        source.onerror = () => {
+            if (source.readyState === globalThis.EventSource.CLOSED) {
+                disconnect('无法连接登录画面，请重新打开登录。')
+            } else {
+                disconnect('正在重新连接登录画面…')
             }
-            await wait(400)
         }
     }
 
@@ -84,7 +124,7 @@ export async function openAccountLogin(account, platform, context) {
         cancel.disabled = true
         screen.inert = true
         try {
-            if (action === 'verify') status.textContent = '正在验证登录…'
+            if (action === 'verify') setStatus('正在验证登录…')
             const result = await send({ action })
             dialog.close()
             context.invalidate()
@@ -92,18 +132,19 @@ export async function openAccountLogin(account, platform, context) {
             if (result.verified) context.toast(`${label}网页登录已确认`, 'success')
         } catch (error) {
             if (action === 'cancel' && error.status === 409) dialog.close()
-            else status.textContent = error.message
+            else setStatus(error.message)
         } finally {
             finishing = false
-            verify.disabled = false
+            verify.disabled = !connected
             cancel.disabled = false
-            screen.inert = false
+            screen.inert = !connected
         }
     }
 
     dialog.addEventListener(
         'close',
         () => {
+            source?.close()
             input.value = ''
             image.removeAttribute('src')
             dialog.remove()
@@ -164,8 +205,7 @@ export async function openAccountLogin(account, platform, context) {
                     throw new Error('另一个账号正在登录。')
                 }
                 challenge = state.challenge
-                verify.disabled = false
-                void pollFrames()
+                connect()
                 return
             }
             if (!state.preparing) {
@@ -176,7 +216,7 @@ export async function openAccountLogin(account, platform, context) {
         }
         throw new Error('等待微软登录页超时，请稍后重试。')
     } catch (error) {
-        status.textContent = error.message
+        page.textContent = error.message
         cancel.textContent = '关闭'
     } finally {
         cancel.disabled = false

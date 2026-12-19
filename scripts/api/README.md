@@ -2166,13 +2166,14 @@ starting a second unusable instance.
 
 Docker 的 API 模式在启动任务前检查登录准备状态。单账号和批量启动、重启及定时触发使用同一个检查。HTTP 409 的 `LOGIN_NOT_READY` 表示所选账号尚未通过核验。控制 API 启动后及运行配置变更后自动核验，同时检查最多三个账号。浏览器会话保留在现有 `sessions` 挂载中。需要 AI 处理的账号在独立队列等待，同一时间只提供一个登录挑战。
 
-面板只转发准备请求，AI 直接调用执行服务。可在执行服务配置 `API_LOGIN_AGENT_TOKEN`，让 AI 用自己的 Bearer token 调用登录挑战接口。准备批次和启动任务继续使用 `API_TOKEN`。
+面板转发登录准备和操作请求。桌面端和移动端的手动登录画面通过 HTTP 事件流推送。可在执行服务配置 `API_LOGIN_AGENT_TOKEN`，让 AI 用自己的 Bearer token 调用登录挑战接口。准备批次、面板画面和启动任务使用 `API_TOKEN`。
 
 | 请求 | 用途 |
 | --- | --- |
 | `POST /login/prepare` | 准备账号登录。请求体与 `/start` 的账号选择相同，支持 `accountIndex` 或 `excludedAccountIndexes`，空对象选择全部。 |
 | `GET /login/challenge` | 在 `preparing` 为真时轮询。出现 `challenge` 后读取 `id`、`accountIndex`、`email`、`platform` 与 `expiresAt`。 |
 | `POST /login/challenge/:id` | 对当前挑战执行下述操作。 |
+| `GET /login/challenge/:id/stream` | 手动登录画面和微软登录请求状态。使用 SSE 发送 `frame`、`network`、`unavailable` 和 `ended` 事件。 |
 | `GET /accounts` | 查看各账号的 `login.state`，以及可用的 `login.platform`、`login.reason` 和 `login.network`。 |
 
 挑战操作的 JSON 请求体如下。坐标基于 `view` 返回的 PNG 原始尺寸。验证码由已有 AI 流程取得，使用 `text` 在微软当前输入框中填入。每次只处理一个登录窗口。某账号需要分别登录移动端和桌面端时，会产生两个挑战。
