@@ -35,27 +35,32 @@ test('requires a membership response from the expected regional path', async () 
     )
 })
 
-test('verifies Obscura through a separate page in the same browser context', async () => {
-    const browser = browserWithFlyout(URLs.bing.rewardsFlyoutUserInfo.replace('www.bing.com', 'cn.bing.com'), member)
-    const visited = []
-    let closed = false
-    const page = {
-        get request() {
-            assert.fail('Obscura verification must use browser navigation')
-        },
-        context: () => ({
-            newPage: async () => ({
-                goto: async url => {
-                    visited.push(url)
-                    return browser.request.get(url)
-                },
-                close: async () => {
-                    closed = true
-                }
+for (const channel of ['obscura', 'chromium']) {
+    test(`verifies ${channel} manual login through a separate page in the same browser context`, async () => {
+        const browser = browserWithFlyout(
+            URLs.bing.rewardsFlyoutUserInfo.replace('www.bing.com', 'cn.bing.com'),
+            member
+        )
+        const visited = []
+        let closed = false
+        const page = {
+            get request() {
+                throw new Error('Manual verification must use browser navigation')
+            },
+            context: () => ({
+                newPage: async () => ({
+                    goto: async url => {
+                        visited.push(url)
+                        return browser.request.get(url)
+                    },
+                    close: async () => {
+                        closed = true
+                    }
+                })
             })
-        })
-    }
-    assert.equal(await hasRewardsSession(page, 'obscura'), true)
-    assert.deepEqual(visited, [URLs.rewards.userInfoApi, URLs.bing.rewardsFlyoutUserInfo])
-    assert.equal(closed, true)
-})
+        }
+        assert.equal(await hasRewardsSession(page, channel, channel === 'chromium' ? true : undefined), true)
+        assert.deepEqual(visited, [URLs.rewards.userInfoApi, URLs.bing.rewardsFlyoutUserInfo])
+        assert.equal(closed, true)
+    })
+}

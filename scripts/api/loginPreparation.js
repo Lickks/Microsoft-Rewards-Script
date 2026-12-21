@@ -287,29 +287,56 @@ export class LoginPreparation {
         try {
             await this.navigateLogin(page, account.index)
             const verify = async isActive => {
-                const probe = await context.newPage()
+                const probe = await (
+                    account.platform
+                        ? bot.openLoginPage(account.runtime, mobile, false, await context.storageState())
+                        : context.newPage()
+                ).catch(() => {
+                    throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
+                })
                 try {
-                    const response = await probe.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
+                    const response = await probe
+                        .goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
+                        .catch(() => null)
                     const host = new URL(probe.url()).hostname
                     if (
                         !response?.ok() ||
                         !LOGIN_HOSTS.has(host) ||
                         !(host === 'bing.com' || host.endsWith('.bing.com'))
                     ) {
-                        return false
+                        throw failure('LOGIN_CONFLICT', '任务浏览器未能打开 Rewards 登录后的页面，请重试。')
                     }
-                    if (!(await hasRewardsSession(probe, account.platform ? 'chromium' : bot.config.browserChannel)))
-                        return false
-                    if (!(await verifyAccountProfile(probe, account.email))) return false
+                    if (
+                        !(await hasRewardsSession(
+                            probe,
+                            bot.config.browserChannel,
+                            account.platform ? true : undefined
+                        ).catch(() => false))
+                    ) {
+                        throw failure('LOGIN_CONFLICT', '任务浏览器未能确认 Rewards 会员会话，请重试。')
+                    }
+                    if (!(await verifyAccountProfile(probe, account.email).catch(() => false))) {
+                        throw failure('LOGIN_CONFLICT', '微软账号资料页未能确认配置的邮箱，请检查资料页后重试。')
+                    }
                     if (mobile && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
                     }
-                    const storage = await context.storageState()
+                    const storage = await probe
+                        .context()
+                        .storageState()
+                        .catch(() => {
+                            throw failure('LOGIN_CONFLICT', '无法读取已核验的登录会话，请重试。')
+                        })
                     if (isActive && !isActive()) return false
-                    saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
+                    try {
+                        saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
+                    } catch {
+                        throw failure('LOGIN_CONFLICT', '无法保存已核验的登录会话，请重试。')
+                    }
                     return true
                 } finally {
-                    await probe.close().catch(() => {})
+                    if (account.platform) await bot.browser.func.closeBrowser(probe.context(), account.email, false)
+                    else await probe.close().catch(() => {})
                 }
             }
             this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
@@ -398,7 +425,11 @@ export class LoginPreparation {
             if (command.action === 'verify') {
                 if (challenge.liveView) challenge.liveView.verifying = true
                 const isActive = () => this.challenge === challenge && challenge.expiresAt > Date.now()
-                if (!(await challenge.verify(isActive).catch(() => false))) {
+                const verified = await challenge.verify(isActive).catch(error => {
+                    if (error?.code === 'LOGIN_CONFLICT') throw error
+                    return false
+                })
+                if (!verified) {
                     throw failure('LOGIN_CONFLICT', '尚未确认 Rewards 会话和账号身份，请检查登录页面。')
                 }
                 if (this.challenge !== challenge) throw failure('LOGIN_CONFLICT', '这次登录已过期。')

@@ -101,6 +101,7 @@ test('explicit re-login opens only the selected platform even with an existing s
 test('AI operations are tied to the current challenge and verification gates completion', async () => {
     const preparation = new LoginPreparation(() => 'current')
     let loggedIn = false
+    let verificationError
     const entered = []
     const context = {
         pages: () => [
@@ -110,7 +111,10 @@ test('AI operations are tied to the current challenge and verification gates com
             }
         ]
     }
-    const waiting = preparation.waitForAI(context, accounts[0], 'mobile', async () => loggedIn)
+    const waiting = preparation.waitForAI(context, accounts[0], 'mobile', async () => {
+        if (verificationError) throw verificationError
+        return loggedIn
+    })
     const { id } = preparation.describe()
     try {
         await assert.rejects(preparation.interact('other', { action: 'text', text: 'example' }), {
@@ -119,8 +123,13 @@ test('AI operations are tied to the current challenge and verification gates com
         await preparation.interact(id, { action: 'text', text: 'example' })
         assert.deepEqual(entered, ['example'])
         await assert.rejects(preparation.interact(id, { action: 'verify' }), { code: 'LOGIN_CONFLICT' })
+        verificationError = Object.assign(new Error('任务浏览器未能确认 Rewards 会员会话，请重试。'), {
+            code: 'LOGIN_CONFLICT'
+        })
+        await assert.rejects(preparation.interact(id, { action: 'verify' }), verificationError)
         assert.equal(preparation.describe().id, id)
     } finally {
+        verificationError = undefined
         loggedIn = true
         await preparation.interact(id, { action: 'verify' })
         await waiting

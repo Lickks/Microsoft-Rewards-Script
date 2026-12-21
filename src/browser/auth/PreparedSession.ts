@@ -22,9 +22,12 @@ async function readSessionResponse<T>(response: APIResponse | Response | null, u
     }
 }
 
-export async function hasRewardsSession(page: Page, browserChannel?: string): Promise<boolean> {
-    // Obscura can receive a different sign-in result through Playwright's HTTP client.
-    const probe = browserChannel === 'obscura' ? await page.context().newPage() : null
+export async function hasRewardsSession(
+    page: Page,
+    browserChannel?: string,
+    useBrowserPage = browserChannel === 'obscura'
+): Promise<boolean> {
+    const probe = useBrowserPage ? await page.context().newPage() : null
     async function read<T>(url: string): Promise<T | null> {
         const request = probe
             ? probe.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 })
