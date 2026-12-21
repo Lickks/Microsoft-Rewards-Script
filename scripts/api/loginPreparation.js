@@ -287,11 +287,7 @@ export class LoginPreparation {
         try {
             await this.navigateLogin(page, account.index)
             const verify = async isActive => {
-                const probe = await (
-                    account.platform
-                        ? bot.openLoginPage(account.runtime, mobile, false, await context.storageState())
-                        : context.newPage()
-                ).catch(() => {
+                const probe = await context.newPage().catch(() => {
                     throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
                 })
                 try {
@@ -321,12 +317,9 @@ export class LoginPreparation {
                     if (mobile && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
                     }
-                    const storage = await probe
-                        .context()
-                        .storageState()
-                        .catch(() => {
-                            throw failure('LOGIN_CONFLICT', '无法读取已核验的登录会话，请重试。')
-                        })
+                    const storage = await context.storageState().catch(() => {
+                        throw failure('LOGIN_CONFLICT', '无法读取已核验的登录会话，请重试。')
+                    })
                     if (isActive && !isActive()) return false
                     try {
                         saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
@@ -335,8 +328,7 @@ export class LoginPreparation {
                     }
                     return true
                 } finally {
-                    if (account.platform) await bot.browser.func.closeBrowser(probe.context(), account.email, false)
-                    else await probe.close().catch(() => {})
+                    await probe.close().catch(() => {})
                 }
             }
             this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
