@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { loadAccounts } from './accounts.js'
 import { LoginLiveView } from './loginLiveView.js'
+import { repairObscuraLoginStyles } from './obscuraLoginStyles.js'
 
 const require = createRequire(import.meta.url)
 const LOGIN_URL = 'https://rewards.bing.com/auth/login'
@@ -285,6 +286,9 @@ export class LoginPreparation {
         const context = page.context()
         let appAuthorized
         try {
+            if (account.platform && bot.config.browserChannel === 'obscura') {
+                await context.addInitScript(repairObscuraLoginStyles)
+            }
             await this.navigateLogin(page, account.index)
             const verify = async isActive => {
                 const probe = await context.newPage().catch(() => {
