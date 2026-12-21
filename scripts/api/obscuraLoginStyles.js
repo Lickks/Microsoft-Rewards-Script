@@ -8,6 +8,35 @@ export function repairObscuraLoginStyles() {
         /^(color|background-color|font-family|font-size|font-weight|line-height|border(?:-(?:top|right|bottom|left))?-color|border-radius|min-height|padding-(?:top|right|bottom|left)|(?:row-|column-)?gap)$/
     const variable = /var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g
     const visited = new WeakSet()
+    const fitted = new WeakSet()
+
+    function applyFormLayout(provider) {
+        if (!window.matchMedia('(max-width: 519px)').matches) return
+        const title = provider.querySelector('h1')
+        if (title && !fitted.has(title)) {
+            const alignment = getComputedStyle(title).getPropertyValue('--titleTextAlign').trim()
+            if (alignment) title.style.textAlign = alignment
+            fitted.add(title)
+        }
+        const controls = provider.querySelectorAll(
+            '[data-testid="primaryButton"], [data-testid="alternativeActions"] button.fui-Button'
+        )
+        for (const control of controls) {
+            if (fitted.has(control) || !control.parentElement) continue
+            const group = control.parentElement
+            const layout = getComputedStyle(group)
+            if (
+                layout.getPropertyValue('--buttonContainerFlexDirection').trim() !== 'column' ||
+                layout.getPropertyValue('--buttonContainerAlignItems').trim() !== 'stretch'
+            ) {
+                continue
+            }
+            group.style.flexDirection = 'column'
+            group.style.alignItems = 'stretch'
+            control.style.width = '100%'
+            fitted.add(control)
+        }
+    }
 
     function refreshStyles() {
         const provider = document.querySelector('.fui-FluentProvider')
@@ -50,6 +79,7 @@ export function repairObscuraLoginStyles() {
                 // The browser can prevent a document from reading cross-origin stylesheets.
             }
         }
+        applyFormLayout(provider)
     }
 
     const timer = setInterval(refreshStyles, 500)
