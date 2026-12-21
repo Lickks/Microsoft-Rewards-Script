@@ -49,12 +49,8 @@ class Browser {
         this.userAgentManager = new UserAgentManager(bot)
     }
 
-    async createBrowser(
-        account: Account,
-        fresh = false,
-        loginStorageState?: Awaited<ReturnType<BrowserContext['storageState']>>
-    ): Promise<BrowserCreationResult> {
-        const channel = fresh ? 'chromium' : (this.bot.config.browserChannel ?? 'chromium')
+    async createBrowser(account: Account, fresh = false): Promise<BrowserCreationResult> {
+        const channel = this.bot.config.browserChannel ?? 'chromium'
         const useObscura = channel === 'obscura'
         const headless = fresh || useObscura || this.bot.config.headless
         // 真实 Edge 依赖系统安装；linux（docker）环境通常没有，回退内置补丁版 Chromium
@@ -137,19 +133,11 @@ class Browser {
         }
 
         try {
-            if (fresh) {
-                const context = await browser.newContext({
-                    ...(this.bot.isMobile ? rebrowser.devices['Pixel 7'] : { viewport: { width: 980, height: 740 } }),
-                    locale: this.bot.accountLocale.locale,
-                    ignoreHTTPSErrors: ignoreCertificateErrors
-                })
-                return { context, fingerprint: await this.generateFingerprint(this.bot.isMobile) }
-            }
             const session = loadSession(this.bot.config.sessionPath, account.email, this.bot.isMobile)
-            const storageState = loginStorageState ?? session?.storageState
+            const storageState = fresh ? undefined : session?.storageState
 
-            if (loginStorageState) {
-                this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在核验本次手动登录会话')
+            if (fresh) {
+                this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在打开手动登录会话')
             } else if (session && storageState) {
                 const ageMinutes = Math.max(0, Math.floor((Date.now() - session.updatedAt) / 60000))
                 this.bot.logger.info(
@@ -244,7 +232,7 @@ class Browser {
 
             context.setDefaultTimeout(this.bot.utils.stringToNumber(this.bot.config?.globalTimeout ?? 30000))
 
-            if (!loginStorageState && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
+            if (!fresh && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
                 saveFingerprint(this.bot.config.sessionPath, account.email, this.bot.isMobile, fingerprint)
             }
 
