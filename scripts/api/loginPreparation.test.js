@@ -146,10 +146,12 @@ test('manual login pushes the latest frame without holding up clicks and reports
     client.detach = async () => commands.push(['detach'])
     const context = new EventEmitter()
     const clicks = []
+    const focusChecks = []
     const page = Object.assign(new EventEmitter(), {
         url: () => 'https://login.live.com/',
         viewportSize: () => ({ width: 400, height: 800 }),
-        mouse: { click: async (...coordinates) => clicks.push(coordinates) }
+        mouse: { click: async (...coordinates) => clicks.push(coordinates) },
+        evaluate: async (_callback, position) => focusChecks.push(position)
     })
     context.pages = () => [page]
     context.newCDPSession = async () => client
@@ -163,6 +165,7 @@ test('manual login pushes the latest frame without holding up clicks and reports
         client.emit('Page.screencastFrame', { data: 'latest-image', sessionId: 2 })
         await preparation.interact(challenge.id, { action: 'click', x: 50, y: 60 })
         assert.deepEqual(clicks, [[50, 60]])
+        assert.deepEqual(focusChecks, [{ x: 50, y: 60 }])
         assert.equal(liveView.frame, null)
         assert.deepEqual(await firstFrame, [
             {

@@ -38,6 +38,33 @@ export class LoginLiveView extends EventEmitter {
         controller()
     }
 
+    async click(page, x, y) {
+        await page.mouse.click(x, y)
+        await page
+            .evaluate(
+                ({ x, y }) => {
+                    const document = globalThis.document
+                    const hit = document.elementFromPoint(x, y)
+                    if (!hit || hit.closest('a, button, [role="button"]')) return
+
+                    // Some engines leave focus on a label or its field wrapper.
+                    const label = hit.closest('label')
+                    const input =
+                        label?.control ??
+                        (label?.htmlFor ? document.getElementById(label.htmlFor) : null) ??
+                        hit.closest('.fui-Input')?.querySelector('input:not([type="hidden"])')
+                    if (
+                        input?.matches?.('input:not([type="hidden"]):not(:disabled), textarea:not(:disabled)') &&
+                        document.activeElement !== input
+                    ) {
+                        input.focus({ preventScroll: true })
+                    }
+                },
+                { x, y }
+            )
+            .catch(() => {})
+    }
+
     async open(page) {
         if (this.capture?.page === page) return this.capture.ready
         this.stopCapture()

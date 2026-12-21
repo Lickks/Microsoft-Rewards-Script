@@ -471,7 +471,8 @@ export class LoginPreparation {
                         y >= viewport.height
                     )
                         break
-                    await page.mouse.click(x, y)
+                    if (challenge.liveView) await challenge.liveView.click(page, x, y)
+                    else await page.mouse.click(x, y)
                     return { ok: true }
                 }
                 case 'text':
