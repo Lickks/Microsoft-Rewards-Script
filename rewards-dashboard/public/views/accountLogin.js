@@ -1,3 +1,5 @@
+/* global document */
+
 const forwardedKeys = new Set([
     'Enter',
     'Tab',
@@ -12,6 +14,39 @@ const forwardedKeys = new Set([
     'End'
 ])
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const TEXT_BATCH_MS = 40
+const MAX_TEXT_LENGTH = 1024
+
+export function createLoginCommandQueue(send) {
+    let tail = Promise.resolve()
+    let textBatch
+
+    const enqueue = operation => {
+        const next = tail.then(operation)
+        tail = next.catch(() => {})
+        return next
+    }
+
+    return command => {
+        if (command.action !== 'text') {
+            textBatch = undefined
+            return enqueue(() => send(command))
+        }
+        if (textBatch && textBatch.text.length + command.text.length <= MAX_TEXT_LENGTH) {
+            textBatch.text += command.text
+            return textBatch.done
+        }
+
+        const batch = { text: command.text }
+        textBatch = batch
+        batch.done = enqueue(async () => {
+            if (textBatch === batch) await wait(TEXT_BATCH_MS)
+            if (textBatch === batch) textBatch = undefined
+            return send({ action: 'text', text: batch.text })
+        })
+        return batch.done
+    }
+}
 
 function networkText({ host, state, status, error, elapsedMs }) {
     if (state === 'pending') return '微软正在处理登录请求…'
@@ -54,17 +89,11 @@ export async function openAccountLogin(account, platform, context) {
     let source
     let connected = false
     let finishing = false
-    let tail = Promise.resolve()
+    const send = createLoginCommandQueue(command => client.interactLogin(challenge.id, command))
 
     const setStatus = message => {
         status.textContent = message
         status.hidden = !message
-    }
-
-    const send = command => {
-        const next = tail.then(() => client.interactLogin(challenge.id, command))
-        tail = next.catch(() => {})
-        return next
     }
 
     const interact = command => {
@@ -179,7 +208,7 @@ export async function openAccountLogin(account, platform, context) {
     const forwardText = () => {
         const text = input.value
         input.value = ''
-        if (text) interact({ action: 'text', text })
+        for (const part of text.match(/.{1,512}/gsu) ?? []) interact({ action: 'text', text: part })
     }
     input.addEventListener('input', event => {
         if (!event.isComposing) forwardText()
