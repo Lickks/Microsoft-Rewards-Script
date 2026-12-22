@@ -1,5 +1,51 @@
 /* global document, getComputedStyle, location, window */
 
+export function repairObscuraLoginAnimation() {
+    if (location.hostname !== 'login.live.com' && location.hostname !== 'login.microsoftonline.com') return
+
+    const completedRoutes = new WeakSet()
+    const routeSelector = '[data-testid="routeAnimationFluent"]'
+    let routeFrame = null
+    let routeDeadline = 0
+
+    function completeMissingRouteAnimation(now) {
+        routeFrame = null
+        const route = document.querySelector(routeSelector)
+        if (!route) return
+
+        const style = getComputedStyle(route)
+        const opacity = Number.parseFloat(style.opacity)
+        if (opacity === 1) completedRoutes.delete(route)
+        if ((style.animationName && style.animationName !== 'none') || completedRoutes.has(route)) return
+
+        if (opacity !== 0 && now < routeDeadline) {
+            routeFrame = window.requestAnimationFrame(completeMissingRouteAnimation)
+            return
+        }
+        if (!(opacity < 1)) return
+
+        // Obscura can leave the outgoing form at zero or an intermediate opacity.
+        // Fluent waits for animationend before replacing it.
+        completedRoutes.add(route)
+        route.dispatchEvent(new Event('animationend', { bubbles: true }))
+    }
+
+    function watchRouteAnimation() {
+        if (routeFrame !== null) return
+        routeFrame = window.requestAnimationFrame(now => {
+            routeDeadline = now + 500
+            completeMissingRouteAnimation(now)
+        })
+    }
+
+    const routeObserver = new window.MutationObserver(mutations => {
+        if (mutations.some(mutation => mutation.type === 'childList' || mutation.target.matches(routeSelector))) {
+            watchRouteAnimation()
+        }
+    })
+    routeObserver.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })
+}
+
 // Obscura reports inherited theme variables but can drop declarations that use var().
 export function repairObscuraLoginStyles() {
     if (location.hostname !== 'login.live.com' && location.hostname !== 'login.microsoftonline.com') return
