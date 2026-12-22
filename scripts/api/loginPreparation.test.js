@@ -1,7 +1,29 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
-import { LoginPreparation } from './loginPreparation.js'
+import { LoginPreparation, openRewardsVerificationPage } from './loginPreparation.js'
+
+test('reports Rewards verification navigation failures without revealing the login URL', async () => {
+    const page = {
+        url: () => 'https://login.live.com/oauth20_authorize.srf?state=private',
+        goto: async () => ({ ok: () => true })
+    }
+    await assert.rejects(openRewardsVerificationPage(page), {
+        code: 'LOGIN_CONFLICT',
+        message: 'Rewards 核验被转到微软登录页（login.live.com）。请等原窗口完成登录后再验证。'
+    })
+    page.goto = async () => ({ ok: () => false, status: () => 503 })
+    await assert.rejects(openRewardsVerificationPage(page), { message: /HTTP 503/ })
+    page.goto = async () => {
+        throw Object.assign(new Error('navigation timeout with private URL'), { name: 'TimeoutError' })
+    }
+    await assert.rejects(openRewardsVerificationPage(page), {
+        message: 'Rewards 核验页面加载超时（login.live.com）。请稍后再点「验证登录」。'
+    })
+    page.url = () => 'https://rewards.bing.com/earn'
+    page.goto = async () => ({ ok: () => true })
+    await openRewardsVerificationPage(page)
+})
 
 const accounts = [2, 5, 8, 11].map(index => ({
     index,

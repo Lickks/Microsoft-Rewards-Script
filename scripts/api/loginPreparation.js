@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { loadAccounts } from './accounts.js'
+import { log } from './lib.js'
 import { LoginLiveView } from './loginLiveView.js'
 import { repairObscuraLoginAnimation, repairObscuraLoginStyles } from './obscuraLoginStyles.js'
 
@@ -20,6 +21,38 @@ const LOGIN_HOSTS = new Set([
 
 function failure(code, message) {
     return Object.assign(new Error(message), { code })
+}
+
+export async function openRewardsVerificationPage(page) {
+    const hostLabel = () => {
+        const url = URL.parse(page.url())
+        return url?.protocol === 'https:' && LOGIN_HOSTS.has(url.hostname) ? url.hostname : '未到达微软站点'
+    }
+    let response
+    try {
+        response = await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    } catch (error) {
+        const stage = hostLabel()
+        const networkError = error?.message?.match(/\bnet::ERR_[A-Z0-9_]+\b/)?.[0]
+        const reason = error?.name === 'TimeoutError' ? '页面加载超时' : networkError || '页面加载失败'
+        throw failure('LOGIN_CONFLICT', `Rewards 核验${reason}（${stage}）。请稍后再点「验证登录」。`)
+    }
+    const host = hostLabel()
+    if (!response) {
+        throw failure('LOGIN_CONFLICT', `Rewards 核验没有收到页面响应（${host}）。请稍后再点「验证登录」。`)
+    }
+    if (!response.ok()) {
+        throw failure(
+            'LOGIN_CONFLICT',
+            `Rewards 核验页面返回 HTTP ${response.status()}（${host}）。请稍后再点「验证登录」。`
+        )
+    }
+    if (host === '未到达微软站点') {
+        throw failure('LOGIN_CONFLICT', 'Rewards 核验未到达微软站点。请稍后再点「验证登录」。')
+    }
+    if (host !== 'bing.com' && !host.endsWith('.bing.com')) {
+        throw failure('LOGIN_CONFLICT', `Rewards 核验被转到微软登录页（${host}）。请等原窗口完成登录后再验证。`)
+    }
 }
 
 function currentPage(context) {
@@ -296,17 +329,10 @@ export class LoginPreparation {
                     throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
                 })
                 try {
-                    const response = await probe
-                        .goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 })
-                        .catch(() => null)
-                    const host = new URL(probe.url()).hostname
-                    if (
-                        !response?.ok() ||
-                        !LOGIN_HOSTS.has(host) ||
-                        !(host === 'bing.com' || host.endsWith('.bing.com'))
-                    ) {
-                        throw failure('LOGIN_CONFLICT', '任务浏览器未能打开 Rewards 登录后的页面，请重试。')
-                    }
+                    await openRewardsVerificationPage(probe).catch(error => {
+                        log('WARN', '[LOGIN-VERIFY]', `ACCOUNT_${account.index} ${platform}`, error.message)
+                        throw error
+                    })
                     if (
                         !(await hasRewardsSession(
                             probe,
