@@ -4,6 +4,29 @@ require('ts-node/register/transpile-only')
 
 const { hasRewardsSession } = require('../../src/browser/auth/PreparedSession.ts')
 const { URLs } = require('../../src/constants/urls.ts')
+const ReactFunc = require('../../src/browser/ReactFunc.ts').default
+
+test('accepts only a signed-in Rewards member with the exact email in the account menu', () => {
+    const react = new ReactFunc({ logger: { debug() {}, warn() {}, error() {} } })
+    const email = 'member@example.invalid'
+    const payload = (signedIn, level, actualEmail) => {
+        const chunks = [
+            JSON.stringify({ isSignedIn: signedIn }),
+            JSON.stringify({ level, pointsProgress: 1, pointsRemaining: 2 }),
+            JSON.stringify([
+                { name: 'HeaderProfileFlyout_Logout' },
+                { className: 'pii truncate', children: actualEmail },
+                { name: 'Header_ManageAccountLink' },
+                { children: email }
+            ])
+        ].join('\n')
+        return `<script>self.__next_f.push([1,${JSON.stringify(chunks)}])</script>`
+    }
+    assert.equal(react.rewardsDashboardIdentity(payload(true, 1, email.toUpperCase()), email), 'match')
+    assert.equal(react.rewardsDashboardIdentity(payload(true, 1, 'different@example.invalid'), email), 'mismatch')
+    assert.equal(react.rewardsDashboardIdentity(payload(false, 1, email), email), 'unavailable')
+    assert.equal(react.rewardsDashboardIdentity(payload(true, 0, email), email), 'unavailable')
+})
 
 function browserWithFlyout(finalUrl, userInfo) {
     return {

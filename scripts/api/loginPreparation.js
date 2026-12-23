@@ -9,6 +9,7 @@ import { observeObscuraRewardsCallback } from './obscuraRewardsCallback.js'
 
 const require = createRequire(import.meta.url)
 const LOGIN_URL = 'https://rewards.bing.com/auth/login'
+const REWARDS_DASHBOARD = 'https://rewards.bing.com/dashboard'
 const CHALLENGE_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_HOSTS = new Set([
     'login.live.com',
@@ -333,21 +334,39 @@ export class LoginPreparation {
                     throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
                 })
                 try {
-                    await openRewardsVerificationPage(probe).catch(error => {
-                        log('WARN', '[LOGIN-VERIFY]', `ACCOUNT_${account.index} ${platform}`, error.message)
-                        throw error
-                    })
-                    if (
-                        !(await hasRewardsSession(
-                            probe,
-                            bot.config.browserChannel,
-                            account.platform ? true : undefined
-                        ).catch(() => false))
-                    ) {
-                        throw failure('LOGIN_CONFLICT', '任务浏览器未能确认 Rewards 会员会话，请重试。')
+                    const dashboard = await probe
+                        .goto(REWARDS_DASHBOARD, {
+                            waitUntil: 'domcontentloaded',
+                            timeout: 12000
+                        })
+                        .catch(() => null)
+                    const dashboardIdentity =
+                        dashboard?.ok() && dashboard.url() === REWARDS_DASHBOARD
+                            ? bot.browser.react.rewardsDashboardIdentity(
+                                  await dashboard.text().catch(() => ''),
+                                  account.email
+                              )
+                            : 'unavailable'
+                    if (dashboardIdentity === 'mismatch') {
+                        throw failure('LOGIN_CONFLICT', 'Rewards 当前登录的邮箱与配置账号不一致，请切换账号后重试。')
                     }
-                    if (!(await verifyAccountProfile(probe, account.email).catch(() => false))) {
-                        throw failure('LOGIN_CONFLICT', '微软账号资料页未能确认配置的邮箱，请检查资料页后重试。')
+                    if (dashboardIdentity !== 'match') {
+                        await openRewardsVerificationPage(probe).catch(error => {
+                            log('WARN', '[LOGIN-VERIFY]', `ACCOUNT_${account.index} ${platform}`, error.message)
+                            throw error
+                        })
+                        if (
+                            !(await hasRewardsSession(
+                                probe,
+                                bot.config.browserChannel,
+                                account.platform ? true : undefined
+                            ).catch(() => false))
+                        ) {
+                            throw failure('LOGIN_CONFLICT', '任务浏览器未能确认 Rewards 会员会话，请重试。')
+                        }
+                        if (!(await verifyAccountProfile(probe, account.email).catch(() => false))) {
+                            throw failure('LOGIN_CONFLICT', '微软账号资料页未能确认配置的邮箱，请检查资料页后重试。')
+                        }
                     }
                     if (mobile && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)

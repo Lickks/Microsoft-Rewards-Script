@@ -129,6 +129,24 @@ export default class ReactFunc {
         return Number.isSafeInteger(value) && value >= 0 ? value : null
     }
 
+    public rewardsDashboardIdentity(html: string, expectedEmail: string): 'match' | 'mismatch' | 'unavailable' {
+        const combined = this.concatFlightChunks(html)
+        if (!this.extractObjects(combined, '"isSignedIn"').some(props => props.isSignedIn === true))
+            return 'unavailable'
+        if ((this.parseAccountData(combined).level ?? 0) < 1) return 'unavailable'
+
+        const start = combined.lastIndexOf('"HeaderProfileFlyout_Logout"')
+        const end = combined.indexOf('"Header_ManageAccountLink"', start)
+        if (start < 0 || end <= start) return 'unavailable'
+        const profile = combined.slice(start, end)
+        const addresses = [...profile.matchAll(/"className":"pii truncate","children":("(?:[^"\\]|\\.)*")/g)].map(
+            match => (JSON.parse(match[1] ?? '""') as string).trim().toLowerCase()
+        )
+        const [address] = addresses
+        if (addresses.length !== 1 || !address || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) return 'unavailable'
+        return address === expectedEmail.trim().toLowerCase() ? 'match' : 'mismatch'
+    }
+
     private concatFlightChunks(html: string | readonly string[]): string {
         try {
             const pushRe = /self\.__next_f\.push\(\[1,\s*"((?:[^"\\]|\\.)*)"\]\)/g
