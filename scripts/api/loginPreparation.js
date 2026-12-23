@@ -314,7 +314,9 @@ export class LoginPreparation {
     }
 
     async signIn(bot, account, platform) {
+        const { URLs } = require('../../dist/constants/urls.js')
         const {
+            hasBingRewardsData,
             hasRewardsSession,
             verifyAccountProfile,
             verifyRewardsDashboardIdentity
@@ -328,17 +330,32 @@ export class LoginPreparation {
             hasStoredSession: status.hasStoredSession,
             network: { http: 'ok' }
         })
-        const page = await this.openBrowser(bot, account, mobile, Boolean(account.platform))
-        const context = page.context()
+        let page = await this.openBrowser(bot, account, mobile, Boolean(account.platform && !status.hasStoredSession))
+        let context = page.context()
+        let bingStarted = false
         let appAuthorized
         try {
+            if (account.platform && status.hasStoredSession) {
+                const identity = await verifyRewardsDashboardIdentity(page, bot.browser.react, account.email)
+                if (identity === 'match' && !(await hasBingRewardsData(page))) {
+                    bingStarted = true
+                } else {
+                    await bot.browser.func.closeBrowser(context, account.email, false)
+                    page = await this.openBrowser(bot, account, mobile, true)
+                    context = page.context()
+                }
+            }
             if (bot.config.browserChannel === 'obscura') {
                 await context.addInitScript(repairObscuraLoginForms)
                 observeObscuraRewardsCallback(context, `ACCOUNT_${account.index} ${platform}`)
                 await context.addInitScript(repairObscuraLoginAnimation)
                 if (account.platform) await context.addInitScript(repairObscuraLoginStyles)
             }
-            await this.navigateLogin(page, account.index)
+            const openBing = async () => {
+                await page.goto(URLs.auth.bingSignIn, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {})
+            }
+            if (bingStarted) await openBing()
+            else await this.navigateLogin(page, account.index)
             const verify = async isActive => {
                 const probe = await context.newPage().catch(() => {
                     throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
@@ -368,6 +385,24 @@ export class LoginPreparation {
                         }
                         if (!(await verifyAccountProfile(probe, account.email).catch(() => false))) {
                             throw failure('LOGIN_CONFLICT', '微软账号资料页未能确认配置的邮箱，请检查资料页后重试。')
+                        }
+                    }
+                    if (!(await hasBingRewardsData(probe))) {
+                        if (!bingStarted) {
+                            bingStarted = true
+                            await openBing()
+                            if (!(await hasBingRewardsData(probe))) {
+                                throw failure(
+                                    'LOGIN_CONFLICT',
+                                    '已在当前窗口打开 Bing 登录，请完成微软确认后再点「验证登录」。'
+                                )
+                            }
+                        } else {
+                            throw failure('LOGIN_CONFLICT', 'Bing 还没有返回会员数据，请在当前窗口完成登录后再验证。')
+                        }
+                        const identity = await verifyRewardsDashboardIdentity(probe, bot.browser.react, account.email)
+                        if (identity !== 'match') {
+                            throw failure('LOGIN_CONFLICT', 'Bing 登录后未能确认 Rewards 邮箱，请用配置中的账号登录。')
                         }
                     }
                     if (mobile && account.platform === 'mobile') {

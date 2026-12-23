@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const test = require('node:test')
 require('ts-node/register/transpile-only')
 
-const { hasRewardsSession } = require('../../src/browser/auth/PreparedSession.ts')
+const { hasBingRewardsData, hasRewardsSession } = require('../../src/browser/auth/PreparedSession.ts')
 const { URLs } = require('../../src/constants/urls.ts')
 const ReactFunc = require('../../src/browser/ReactFunc.ts').default
 
@@ -42,6 +42,28 @@ function browserWithFlyout(finalUrl, userInfo) {
 }
 
 const member = { isRewardsUser: true, profile: { ruid: 'fixture' } }
+
+test('Bing continuation requires the member payload and a real balance from the flyout endpoint', async () => {
+    let userInfo = member
+    let userStatus = { isRewardsUser: true, availablePoints: 0 }
+    let url = URLs.bing.rewardsFlyoutUserInfo.replace('www.bing.com', 'cn.bing.com')
+    const page = {
+        goto: async () => ({
+            ok: () => true,
+            url: () => url,
+            json: async () => ({ userInfo, flyoutResult: { userStatus } })
+        })
+    }
+    assert.equal(await hasBingRewardsData(page), true)
+    userInfo = { ...member, isRewardsUser: false }
+    assert.equal(await hasBingRewardsData(page), false)
+    userInfo = member
+    userStatus = { isRewardsUser: true }
+    assert.equal(await hasBingRewardsData(page), false)
+    userStatus.availablePoints = 5
+    url = 'https://cn.bing.com/'
+    assert.equal(await hasBingRewardsData(page), false)
+})
 
 test('accepts the authenticated Bing flyout redirected to the China endpoint', async () => {
     const url = URLs.bing.rewardsFlyoutUserInfo.replace('www.bing.com', 'cn.bing.com')

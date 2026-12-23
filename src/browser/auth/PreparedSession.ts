@@ -31,6 +31,25 @@ async function readSessionResponse<T>(response: APIResponse | Response | null, u
     }
 }
 
+export async function hasBingRewardsData(page: Page): Promise<boolean> {
+    const url = URLs.bing.rewardsFlyoutUserInfo
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 12000 }).catch(() => null)
+    if (!response || new URL(response.url()).pathname !== new URL(url).pathname) return false
+    const data = await readSessionResponse<RewardsFlyoutData>(response, url)
+    const user = data?.userInfo
+    const status = data?.flyoutResult?.userStatus
+    const balance = status?.availablePoints ?? user?.balance
+    return Boolean(
+        !data?.isError &&
+        user?.isRewardsUser &&
+        status?.isRewardsUser &&
+        (user.profile?.ruid || user.profile?.attributes?.epuid) &&
+        typeof balance === 'number' &&
+        Number.isSafeInteger(balance) &&
+        balance >= 0
+    )
+}
+
 export async function hasRewardsSession(
     page: Page,
     browserChannel?: string,
