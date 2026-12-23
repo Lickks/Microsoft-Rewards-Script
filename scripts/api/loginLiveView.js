@@ -27,6 +27,7 @@ export class LoginLiveView extends EventEmitter {
         context.on('request', this.onRequest)
         context.on('response', this.onResponse)
         context.on('requestfailed', this.onRequestFailed)
+        context.on('weberror', this.onPageError)
     }
 
     onPage = page => {
@@ -187,6 +188,14 @@ export class LoginLiveView extends EventEmitter {
         log('INFO', '[LOGIN-NAVIGATION]', this.label, JSON.stringify({ ...navigation, ...result }))
     }
 
+    onPageError = event => {
+        const current = this.getPage()
+        if (this.verifying || !current || event.page() !== current.page || !SIGN_IN_HOSTS.has(current.host)) return
+        const message = event.error().message
+        const formError = /namedItem|fmHF|reading ['"]submit['"]|submit is not a function/i.test(message)
+        this.logNavigation({ host: current.host, step: 'page-script' }, { formError })
+    }
+
     async logVerificationPage() {
         const current = this.getPage()
         if (!current) return
@@ -198,7 +207,18 @@ export class LoginLiveView extends EventEmitter {
                     ready: document.readyState,
                     hasVisibleText: Boolean(document.body?.innerText.trim()),
                     hasForm: Boolean(document.querySelector('form')),
-                    hasPostForm: Boolean(document.querySelector('form[method="post" i]'))
+                    postForms: Array.from(document.querySelectorAll('form[method="post" i]'), form => {
+                        const target = new URL(form.action, document.baseURI)
+                        return {
+                            rewardsCallback:
+                                target?.origin === 'https://rewards.bing.com' && target.pathname === '/auth/callback',
+                            microsoftTarget:
+                                target?.origin === 'https://login.live.com' ||
+                                target?.origin === 'https://login.microsoftonline.com',
+                            microsoftNamedForm: form.name === 'fmHF' || form.id === 'fmHF',
+                            hasCode: Array.from(form.elements).some(field => field.name === 'code')
+                        }
+                    })
                 }
             })
             .catch(() => null)
@@ -264,6 +284,7 @@ export class LoginLiveView extends EventEmitter {
         this.context.off('request', this.onRequest)
         this.context.off('response', this.onResponse)
         this.context.off('requestfailed', this.onRequestFailed)
+        this.context.off('weberror', this.onPageError)
         this.emit('ended')
         this.removeAllListeners()
     }
