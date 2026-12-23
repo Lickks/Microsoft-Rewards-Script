@@ -4,6 +4,7 @@ import { loadAccounts } from './accounts.js'
 import { log } from './lib.js'
 import { LoginLiveView } from './loginLiveView.js'
 import { repairObscuraLoginAnimation, repairObscuraLoginStyles } from './obscuraLoginStyles.js'
+import { observeObscuraRewardsCallback } from './obscuraRewardsCallback.js'
 
 const require = createRequire(import.meta.url)
 const LOGIN_URL = 'https://rewards.bing.com/auth/login'
@@ -320,6 +321,7 @@ export class LoginPreparation {
         let appAuthorized
         try {
             if (bot.config.browserChannel === 'obscura') {
+                observeObscuraRewardsCallback(context, `ACCOUNT_${account.index} ${platform}`)
                 await context.addInitScript(repairObscuraLoginAnimation)
                 if (account.platform) await context.addInitScript(repairObscuraLoginStyles)
             }
