@@ -5,6 +5,7 @@ const FRAME_INTERVAL_MS = 80
 const SLOW_REQUEST_MS = 8000
 const SIGN_IN_HOSTS = new Set(['login.live.com', 'account.live.com', 'login.microsoftonline.com'])
 const SIGN_IN_ACTION = /(?:credential|ppsecure\/post|login|one.?time.?code|proof|sastatus|sas\/)/i
+const REWARDS_HOSTS = new Set(['rewards.bing.com', 'www.bing.com', 'cn.bing.com', 'bing.com'])
 
 export class LoginLiveView extends EventEmitter {
     constructor(context, getPage, label) {
@@ -17,6 +18,7 @@ export class LoginLiveView extends EventEmitter {
         this.frame = null
         this.network = null
         this.pending = null
+        this.navigations = new WeakMap()
         this.routeCheck = null
         this.verifying = false
         this.closed = false
@@ -130,14 +132,27 @@ export class LoginLiveView extends EventEmitter {
     }
 
     onRequest = request => {
-        if (this.verifying || request.method() !== 'POST') return
+        if (this.verifying) return
         const url = new URL(request.url())
-        if (!SIGN_IN_HOSTS.has(url.hostname) || !SIGN_IN_ACTION.test(url.pathname)) return
+        const navigation = request.isNavigationRequest?.() && request.resourceType() === 'document'
+        const credentials =
+            request.method() === 'POST' && SIGN_IN_HOSTS.has(url.hostname) && SIGN_IN_ACTION.test(url.pathname)
+        if (!navigation && !credentials) return
         try {
-            if (request.frame().page() !== this.getPage()?.page) return
+            const page = this.getPage()?.page
+            const frame = request.frame()
+            if (!page || frame.page() !== page) return
+            if (navigation && frame === page.mainFrame()) {
+                const host = SIGN_IN_HOSTS.has(url.hostname) || REWARDS_HOSTS.has(url.hostname) ? url.hostname : 'other'
+                const step = /\/ppsecure\/post/i.test(url.pathname) ? 'sign-in-submit' : 'navigation'
+                const detail = { host, step }
+                this.navigations.set(request, detail)
+                this.logNavigation(detail, { state: 'started' })
+            }
         } catch {
             return
         }
+        if (!credentials) return
         clearTimeout(this.pending?.timer)
         const pending = {
             request,
@@ -151,16 +166,43 @@ export class LoginLiveView extends EventEmitter {
     }
 
     onResponse = response => {
-        if (response.request() !== this.pending?.request) return
+        const request = response.request()
         const status = response.status()
+        const navigation = this.navigations.get(request)
+        if (navigation) this.logNavigation(navigation, { state: 'received', status })
+        if (request !== this.pending?.request) return
         this.finishRequest({ state: status >= 400 ? 'failed' : 'received', status })
     }
 
     onRequestFailed = request => {
-        if (request !== this.pending?.request) return
         const errorText = request.failure()?.errorText
         const error = /^net::ERR_[A-Z0-9_]+$/.test(errorText) ? errorText : undefined
+        const navigation = this.navigations.get(request)
+        if (navigation) this.logNavigation(navigation, { state: 'failed', error })
+        if (request !== this.pending?.request) return
         this.finishRequest({ state: 'failed', error })
+    }
+
+    logNavigation(navigation, result) {
+        log('INFO', '[LOGIN-NAVIGATION]', this.label, JSON.stringify({ ...navigation, ...result }))
+    }
+
+    async logVerificationPage() {
+        const current = this.getPage()
+        if (!current) return
+        const frame = this.frameId
+        const page = await current.page
+            .evaluate(() => {
+                const document = globalThis.document
+                return {
+                    ready: document.readyState,
+                    hasVisibleText: Boolean(document.body?.innerText.trim()),
+                    hasForm: Boolean(document.querySelector('form')),
+                    hasPostForm: Boolean(document.querySelector('form[method="post" i]'))
+                }
+            })
+            .catch(() => null)
+        this.logNavigation({ host: current.host, step: 'before-verification' }, { page, frame })
     }
 
     finishRequest(result) {

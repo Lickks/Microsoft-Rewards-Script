@@ -446,7 +446,10 @@ export class LoginPreparation {
                 return { cancelled: true }
             }
             if (command.action === 'verify') {
-                if (challenge.liveView) challenge.liveView.verifying = true
+                if (challenge.liveView) {
+                    challenge.liveView.verifying = true
+                    void challenge.liveView.logVerificationPage().catch(() => {})
+                }
                 const isActive = () => this.challenge === challenge && challenge.expiresAt > Date.now()
                 const verified = await challenge.verify(isActive).catch(error => {
                     if (error?.code === 'LOGIN_CONFLICT') throw error
