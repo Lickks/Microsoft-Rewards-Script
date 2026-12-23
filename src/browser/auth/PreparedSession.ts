@@ -2,8 +2,17 @@ import type { APIResponse, Page, Response } from 'patchright'
 import { URLs } from '../../constants/urls'
 import type { RewardsFlyoutData } from '../FlyoutDashboard'
 import type { DashboardData } from '../../interface/DashboardData'
+import type ReactFunc from '../ReactFunc'
 
 export const PREPARED_SESSION_REQUIRED = '会话失效或无法确认，请重新准备登录'
+
+export async function verifyRewardsDashboardIdentity(page: Page, react: ReactFunc, email: string) {
+    const response = await page
+        .goto(URLs.rewards.dashboard, { waitUntil: 'domcontentloaded', timeout: 12000 })
+        .catch(() => null)
+    if (!response?.ok() || response.url() !== URLs.rewards.dashboard) return 'unavailable'
+    return react.rewardsDashboardIdentity(await response.text().catch(() => ''), email)
+}
 
 async function readSessionResponse<T>(response: APIResponse | Response | null, url: string): Promise<T | null> {
     if (!response) return null

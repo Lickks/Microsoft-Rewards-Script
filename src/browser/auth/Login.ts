@@ -1,4 +1,4 @@
-import { hasRewardsSession, PREPARED_SESSION_REQUIRED } from './PreparedSession'
+import { hasRewardsSession, PREPARED_SESSION_REQUIRED, verifyRewardsDashboardIdentity } from './PreparedSession'
 import { URLs, REWARDS_BASE_URL } from '../../constants/urls'
 import type { Page } from 'patchright'
 import type { MicrosoftRewardsBot } from '../../index'
@@ -855,15 +855,23 @@ export class Login {
     private async finalizeLogin(page: Page, account: Account) {
         this.bot.logger.info(this.bot.isMobile, 'LOGIN', '完成登录')
 
-        await page.goto(REWARDS_BASE_URL, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {})
+        const prepared = process.env.REWARDS_PREPARED_LOGIN === 'true'
+        const identity = prepared
+            ? await verifyRewardsDashboardIdentity(page, this.bot.browser.react, account.email)
+            : 'unavailable'
+        if (identity === 'unavailable') {
+            await page.goto(REWARDS_BASE_URL, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {})
+        }
 
         const rewardsLanding = new URL(page.url())
         const rewardsHostname = rewardsLanding.hostname.toLowerCase()
         const loginRewardsSuccess = rewardsHostname === 'bing.com' || rewardsHostname.endsWith('.bing.com')
-        if (process.env.REWARDS_PREPARED_LOGIN === 'true') {
+        if (prepared) {
             const sessionVerified =
-                loginRewardsSuccess &&
-                (await hasRewardsSession(page, this.bot.config.browserChannel).catch(() => false))
+                identity === 'match' ||
+                (identity === 'unavailable' &&
+                    loginRewardsSuccess &&
+                    (await hasRewardsSession(page, this.bot.config.browserChannel).catch(() => false)))
             if (!sessionVerified) {
                 if (process.connected) process.send?.({ sessionExpired: account.email })
                 throw new Error(PREPARED_SESSION_REQUIRED)

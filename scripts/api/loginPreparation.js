@@ -9,7 +9,6 @@ import { observeObscuraRewardsCallback } from './obscuraRewardsCallback.js'
 
 const require = createRequire(import.meta.url)
 const LOGIN_URL = 'https://rewards.bing.com/auth/login'
-const REWARDS_DASHBOARD = 'https://rewards.bing.com/dashboard'
 const CHALLENGE_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_HOSTS = new Set([
     'login.live.com',
@@ -226,18 +225,25 @@ export class LoginPreparation {
     }
 
     async checkStoredSession(bot, account, platform) {
-        const { hasRewardsSession } = require('../../dist/browser/auth/PreparedSession.js')
+        const {
+            hasRewardsSession,
+            verifyRewardsDashboardIdentity
+        } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform === 'mobile'
         const page = await this.openBrowser(bot, account, mobile)
         const context = page.context()
         try {
-            const response = await this.navigateLogin(page, account.index)
-            if (response.host === 'login.live.com' || response.host === 'login.microsoftonline.com') return false
-            if (!(await hasRewardsSession(page, bot.config.browserChannel))) {
-                const signInLink = page.locator('a[href*="/auth/login"]').first()
-                if (await signInLink.isVisible().catch(() => false)) return false
-                throw new Error('微软已响应，暂时无法确认会话。请稍后重新核验。')
+            const identity = await verifyRewardsDashboardIdentity(page, bot.browser.react, account.email)
+            if (identity === 'mismatch') return false
+            if (identity === 'unavailable') {
+                const response = await this.navigateLogin(page, account.index)
+                if (response.host === 'login.live.com' || response.host === 'login.microsoftonline.com') return false
+                if (!(await hasRewardsSession(page, bot.config.browserChannel))) {
+                    const signInLink = page.locator('a[href*="/auth/login"]').first()
+                    if (await signInLink.isVisible().catch(() => false)) return false
+                    throw new Error('微软已响应，暂时无法确认会话。请稍后重新核验。')
+                }
             }
             saveStorageState(bot.config.sessionPath, account.email, mobile, await context.storageState())
             return true
@@ -308,7 +314,11 @@ export class LoginPreparation {
     }
 
     async signIn(bot, account, platform) {
-        const { hasRewardsSession, verifyAccountProfile } = require('../../dist/browser/auth/PreparedSession.js')
+        const {
+            hasRewardsSession,
+            verifyAccountProfile,
+            verifyRewardsDashboardIdentity
+        } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform === 'mobile'
         const status = this.accounts.get(account.index)
@@ -334,19 +344,11 @@ export class LoginPreparation {
                     throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
                 })
                 try {
-                    const dashboard = await probe
-                        .goto(REWARDS_DASHBOARD, {
-                            waitUntil: 'domcontentloaded',
-                            timeout: 12000
-                        })
-                        .catch(() => null)
-                    const dashboardIdentity =
-                        dashboard?.ok() && dashboard.url() === REWARDS_DASHBOARD
-                            ? bot.browser.react.rewardsDashboardIdentity(
-                                  await dashboard.text().catch(() => ''),
-                                  account.email
-                              )
-                            : 'unavailable'
+                    const dashboardIdentity = await verifyRewardsDashboardIdentity(
+                        probe,
+                        bot.browser.react,
+                        account.email
+                    )
                     if (dashboardIdentity === 'mismatch') {
                         throw failure('LOGIN_CONFLICT', 'Rewards 当前登录的邮箱与配置账号不一致，请切换账号后重试。')
                     }
