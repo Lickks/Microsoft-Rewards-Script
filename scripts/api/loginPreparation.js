@@ -345,6 +345,10 @@ export class LoginPreparation {
                     context = page.context()
                 }
             }
+            const viewport = page.viewportSize()
+            if (mobile && viewport && (viewport.width >= viewport.height || viewport.width > 600)) {
+                await page.setViewportSize({ width: 390, height: 844 })
+            }
             if (bot.config.browserChannel === 'obscura') {
                 await context.addInitScript(repairObscuraLoginForms)
                 observeObscuraRewardsCallback(context, `ACCOUNT_${account.index} ${platform}`)
