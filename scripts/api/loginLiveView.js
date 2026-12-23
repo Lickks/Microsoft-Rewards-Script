@@ -17,6 +17,7 @@ export class LoginLiveView extends EventEmitter {
         this.frame = null
         this.network = null
         this.pending = null
+        this.routeCheck = null
         this.verifying = false
         this.closed = false
 
@@ -138,7 +139,12 @@ export class LoginLiveView extends EventEmitter {
             return
         }
         clearTimeout(this.pending?.timer)
-        const pending = { request, host: url.hostname, started: performance.now() }
+        const pending = {
+            request,
+            host: url.hostname,
+            started: performance.now(),
+            checkRoute: /\/GetCredentialType\.srf$/i.test(url.pathname)
+        }
         this.pending = pending
         this.report({ host: pending.host, state: 'pending' })
         pending.timer = setTimeout(() => this.reportRequest(pending, { state: 'slow' }), SLOW_REQUEST_MS)
@@ -162,6 +168,38 @@ export class LoginLiveView extends EventEmitter {
         clearTimeout(pending.timer)
         this.pending = null
         this.reportRequest(pending, result)
+        if (pending.checkRoute && result.state === 'received') this.scheduleRouteCheck()
+    }
+
+    scheduleRouteCheck() {
+        clearTimeout(this.routeCheck)
+        const frameAtResponse = this.frameId
+        this.routeCheck = setTimeout(async () => {
+            if (this.closed || this.verifying) return
+            const current = this.getPage()
+            if (!current) return
+            const form = await current.page
+                .evaluate(() => {
+                    const route = globalThis.document.querySelector('[data-testid="routeAnimationFluent"]')
+                    return {
+                        emailField: Boolean(globalThis.document.querySelector('input[type="email"]')),
+                        opacity: route ? globalThis.getComputedStyle(route).opacity : null
+                    }
+                })
+                .catch(() => null)
+            if (this.closed || this.verifying || this.getPage()?.page !== current.page) return
+            log(
+                'INFO',
+                '[LOGIN-ROUTE]',
+                this.label,
+                JSON.stringify({
+                    host: current.host,
+                    form,
+                    frameAtResponse,
+                    latestFrame: this.frameId
+                })
+            )
+        }, 3000)
     }
 
     reportRequest(pending, result) {
@@ -177,6 +215,7 @@ export class LoginLiveView extends EventEmitter {
 
     close() {
         this.closed = true
+        clearTimeout(this.routeCheck)
         this.stopCapture()
         clearTimeout(this.pending?.timer)
         this.context.off('page', this.onPage)

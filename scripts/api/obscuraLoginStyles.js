@@ -8,6 +8,12 @@ export function repairObscuraLoginAnimation() {
     let routeFrame = null
     let routeDeadline = 0
 
+    function finishRouteAnimation(route) {
+        // Fluent waits for animationend before replacing the hidden form.
+        completedRoutes.add(route)
+        route.dispatchEvent(new Event('animationend', { bubbles: true }))
+    }
+
     function completeMissingRouteAnimation(now) {
         routeFrame = null
         const route = document.querySelector(routeSelector)
@@ -24,10 +30,7 @@ export function repairObscuraLoginAnimation() {
         }
         if (!(opacity < 1)) return
 
-        // Obscura can leave the outgoing form at zero or an intermediate opacity.
-        // Fluent waits for animationend before replacing it.
-        completedRoutes.add(route)
-        route.dispatchEvent(new Event('animationend', { bubbles: true }))
+        finishRouteAnimation(route)
     }
 
     function watchRouteAnimation() {
@@ -44,6 +47,16 @@ export function repairObscuraLoginAnimation() {
         }
     })
     routeObserver.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })
+
+    // The compositor can hide the form after the frame checks above have stopped.
+    window.setInterval(() => {
+        const route = document.querySelector(routeSelector)
+        if (!route) return
+        const style = getComputedStyle(route)
+        if (style.opacity === '1') completedRoutes.delete(route)
+        if (style.opacity !== '0' || (style.animationName && style.animationName !== 'none')) return
+        if (!completedRoutes.has(route)) finishRouteAnimation(route)
+    }, 250)
 }
 
 // Obscura reports inherited theme variables but can drop declarations that use var().

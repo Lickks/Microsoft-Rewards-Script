@@ -9,6 +9,7 @@ test('completes each hidden Fluent login form transition only when Obscura dropp
     const route = { dispatchEvent: event => events.push(event) }
     let onMutation
     let frame
+    let watchdog
     let now = 0
     vm.runInNewContext(`(${repairObscuraLoginAnimation.toString()})()`, {
         location: { hostname: 'login.live.com' },
@@ -27,6 +28,9 @@ test('completes each hidden Fluent login form transition only when Obscura dropp
             requestAnimationFrame: callback => {
                 frame = callback
                 return 1
+            },
+            setInterval: callback => {
+                watchdog = callback
             }
         },
         Event
@@ -62,4 +66,14 @@ test('completes each hidden Fluent login form transition only when Obscura dropp
     assert.equal(events.length, 1)
     refresh(500)
     assert.equal(events.length, 2)
+
+    style.opacity = '1'
+    watchdog()
+    refresh()
+    refresh(500)
+    assert.equal(frame, null)
+    style.opacity = '0'
+    watchdog()
+    watchdog()
+    assert.equal(events.length, 3)
 })
