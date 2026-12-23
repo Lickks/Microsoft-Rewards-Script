@@ -49,11 +49,7 @@ class Browser {
         this.userAgentManager = new UserAgentManager(bot)
     }
 
-    async createBrowser(
-        account: Account,
-        fresh = false,
-        loginStorageState?: Awaited<ReturnType<BrowserContext['storageState']>>
-    ): Promise<BrowserCreationResult> {
+    async createBrowser(account: Account, fresh = false): Promise<BrowserCreationResult> {
         const channel = this.bot.config.browserChannel ?? 'chromium'
         const useObscura = channel === 'obscura'
         const headless = fresh || useObscura || this.bot.config.headless
@@ -138,7 +134,7 @@ class Browser {
 
         try {
             const session = loadSession(this.bot.config.sessionPath, account.email, this.bot.isMobile)
-            const storageState = loginStorageState ?? (fresh ? undefined : session?.storageState)
+            const storageState = fresh ? undefined : session?.storageState
 
             if (fresh) {
                 this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在打开手动登录会话')
@@ -236,7 +232,7 @@ class Browser {
 
             context.setDefaultTimeout(this.bot.utils.stringToNumber(this.bot.config?.globalTimeout ?? 30000))
 
-            if (!fresh && !loginStorageState && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
+            if (!fresh && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
                 saveFingerprint(this.bot.config.sessionPath, account.email, this.bot.isMobile, fingerprint)
             }
 

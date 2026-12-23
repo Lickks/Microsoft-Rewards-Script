@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { loadAccounts } from './accounts.js'
 import { log } from './lib.js'
 import { LoginLiveView } from './loginLiveView.js'
+import { repairObscuraLoginAnimation, repairObscuraLoginStyles } from './obscuraLoginStyles.js'
+import { observeObscuraRewardsCallback } from './obscuraRewardsCallback.js'
 
 const require = createRequire(import.meta.url)
 const LOGIN_URL = 'https://rewards.bing.com/auth/login'
@@ -304,7 +306,6 @@ export class LoginPreparation {
     }
 
     async signIn(bot, account, platform) {
-        const { MicrosoftRewardsBot } = require('../../dist/index.js')
         const { hasRewardsSession, verifyAccountProfile } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform === 'mobile'
@@ -315,30 +316,18 @@ export class LoginPreparation {
             hasStoredSession: status.hasStoredSession,
             network: { http: 'ok' }
         })
-        const separateBrowser = bot.config.browserChannel !== 'chromium'
-        const loginBot = separateBrowser ? new MicrosoftRewardsBot({ ...bot.config, browserChannel: 'chromium' }) : bot
-        const page = await this.openBrowser(loginBot, account, mobile, true)
+        const page = await this.openBrowser(bot, account, mobile, Boolean(account.platform))
         const context = page.context()
         let appAuthorized
         try {
+            if (bot.config.browserChannel === 'obscura') {
+                observeObscuraRewardsCallback(context, `ACCOUNT_${account.index} ${platform}`)
+                await context.addInitScript(repairObscuraLoginAnimation)
+                if (account.platform) await context.addInitScript(repairObscuraLoginStyles)
+            }
             await this.navigateLogin(page, account.index)
             const verify = async isActive => {
-                const loginPage = currentPage(context).page
-                await loginPage
-                    .waitForURL(
-                        url =>
-                            url.protocol === 'https:' &&
-                            LOGIN_HOSTS.has(url.hostname) &&
-                            (url.hostname === 'bing.com' || url.hostname.endsWith('.bing.com')),
-                        { timeout: 6000 }
-                    )
-                    .catch(() => {
-                        throw failure('LOGIN_CONFLICT', 'Chromium 登录窗口还没返回 Rewards，请完成微软页面上的登录。')
-                    })
-                const probe = await (async () =>
-                    separateBrowser
-                        ? bot.openLoginPage(account.runtime, mobile, false, await context.storageState())
-                        : context.newPage())().catch(() => {
+                const probe = await context.newPage().catch(() => {
                     throw failure('LOGIN_CONFLICT', '无法打开用于核验的任务浏览器，请重试。')
                 })
                 try {
@@ -361,12 +350,9 @@ export class LoginPreparation {
                     if (mobile && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
                     }
-                    const storage = await probe
-                        .context()
-                        .storageState()
-                        .catch(() => {
-                            throw failure('LOGIN_CONFLICT', '无法读取已核验的登录会话，请重试。')
-                        })
+                    const storage = await context.storageState().catch(() => {
+                        throw failure('LOGIN_CONFLICT', '无法读取已核验的登录会话，请重试。')
+                    })
                     if (isActive && !isActive()) return false
                     try {
                         saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
@@ -375,15 +361,14 @@ export class LoginPreparation {
                     }
                     return true
                 } finally {
-                    if (separateBrowser) await bot.browser.func.closeBrowser(probe.context(), account.email, false)
-                    else await probe.close().catch(() => {})
+                    await probe.close().catch(() => {})
                 }
             }
             this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
             await this.waitForAI(context, account, platform, verify, Boolean(account.platform))
             return appAuthorized
         } finally {
-            await loginBot.browser.func.closeBrowser(context, account.email, false)
+            await bot.browser.func.closeBrowser(context, account.email, false)
         }
     }
 
