@@ -1,5 +1,7 @@
 export interface Account {
+    slot?: number
     email: string
+    outlook?: boolean
     password: string
     totpSecret?: string
     recoveryEmail: string

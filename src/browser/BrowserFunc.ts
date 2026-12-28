@@ -550,7 +550,14 @@ export default class BrowserFunc {
                     'CLOSE-BROWSER',
                     `正在保存会话 | Cookie数=${storageState.cookies.length} | origins=${storageState.origins.length}`
                 )
-                saveStorageState(this.bot.config.sessionPath, email, this.bot.isMobile, storageState)
+                const saved = saveStorageState(this.bot.config.sessionPath, email, this.bot.isMobile, storageState)
+                this.bot.logger.debug(
+                    this.bot.isMobile,
+                    'CLOSE-BROWSER',
+                    `已更新 sessions.db | Cookie数=${saved.cookies} | origins=${saved.origins}`
+                )
+            } else {
+                this.bot.logger.info(this.bot.isMobile, 'CLOSE-BROWSER', '本次关闭跳过会话写入，保留数据库现有记录')
             }
         } catch (error) {
             if (isBrowserClosedError(error)) {

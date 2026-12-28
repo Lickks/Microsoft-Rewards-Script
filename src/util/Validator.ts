@@ -147,6 +147,7 @@ export const ConfigSchema = z.object({
     headless: z.boolean(),
     browserChannel: z.enum(['chromium', 'msedge']).default('chromium'),
     clusters: z.number().int().nonnegative(),
+    sharedAccountQueue: z.boolean().default(false),
     errorDiagnostics: z.boolean(),
     ensureStreakProtection: z.boolean(),
     autoClaimPunchcardRewards: z.boolean(),
@@ -281,7 +282,9 @@ const AccountProxySchema = z
     })
 
 export const AccountSchema = z.object({
+    slot: z.number().int().positive().optional(),
     email: z.string(),
+    outlook: z.boolean().default(false),
     password: z.string(),
     totpSecret: z.string().optional(),
     recoveryEmail: z.string(),
@@ -299,6 +302,7 @@ const defaultConfig: Config = {
     headless: true,
     browserChannel: 'chromium',
     clusters: 1,
+    sharedAccountQueue: false,
     errorDiagnostics: true,
     ensureStreakProtection: true,
     autoClaimPunchcardRewards: false,

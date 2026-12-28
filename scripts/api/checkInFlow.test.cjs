@@ -3,6 +3,7 @@ const test = require('node:test')
 const fs = require('node:fs')
 const cluster = require('node:cluster')
 const { EventEmitter } = require('node:events')
+const { setImmediate: settle } = require('node:timers/promises')
 require('../../node_modules/ts-node/register/transpile-only.js')
 const HttpClient = require('../../src/util/Http.ts').default
 const Utils = require('../../src/util/Utils.ts').default
@@ -73,7 +74,6 @@ function isolateRun(t, bot, primary) {
     const exits = t.mock.method(process, 'exit', () => {})
     bot.utils = Object.assign(new Utils(), bot.utils)
     bot.accounts = [account]
-    bot.exitedWorkers = []
     bot.config.clusters = primary ? 1 : 2
     bot.config.humanize = { enabled: false }
     bot.config.webhook = {}
@@ -141,19 +141,8 @@ for (const failed of [false, true]) {
         worker.process = { pid: 12345 }
         worker.send = () => {}
         t.mock.method(cluster, 'fork', () => worker)
-        let onExit
-        t.mock.method(cluster, 'on', (event, handler) => {
-            if (event === 'exit') onExit = handler
-            return cluster
-        })
-        let finished
-        const completion = new Promise(resolve => {
-            finished = resolve
-        })
-        exits.mock.mockImplementation(code => {
-            finished(code)
-        })
-        await bot.run()
+        const completion = bot.run()
+        await settle()
         worker.emit('message', {
             __stats: [
                 {
@@ -167,14 +156,60 @@ for (const failed of [false, true]) {
                 }
             ]
         })
-        onExit(worker, 0)
-        assert.equal(await completion, failed ? 1 : 0)
+        worker.emit('exit', 0)
+        await completion
+        assert.equal(exits.mock.calls[0].arguments[0], failed ? 1 : 0)
         assert.equal(writes.mock.callCount(), failed ? 0 : 1)
         const footer = bot.logger.info.mock.calls.find(call => call.arguments[1] === 'RUN-END').arguments
         assert.equal(footer[3], failed ? 'red' : 'green')
         assert.match(footer[2], /获得积分=10/)
     })
 }
+
+test('shared account queue starts two workers and refills available slots in order after any exit', async t => {
+    const { bot } = createBot(t)
+    const { exits } = isolateRun(t, bot, true)
+    bot.config.clusters = 2
+    bot.config.sharedAccountQueue = true
+    bot.accounts = Array.from({ length: 6 }, (_, index) => ({ ...account, email: `account${index + 1}@example.com` }))
+
+    const workers = []
+    const dispatched = []
+    t.mock.method(cluster, 'fork', () => {
+        const worker = new EventEmitter()
+        worker.process = { pid: workers.length + 1 }
+        worker.send = ({ chunk }) => {
+            assert.equal(chunk.length, 1)
+            dispatched.push(chunk[0].email)
+        }
+        workers.push(worker)
+        return worker
+    })
+    const onExit = async (worker, code) => {
+        worker.emit('exit', code)
+        await settle()
+    }
+
+    const completion = bot.run()
+    await settle()
+    const emails = bot.accounts.map(entry => entry.email)
+    assert.deepEqual(dispatched, emails.slice(0, 2))
+    await onExit(workers[1], 1)
+    assert.deepEqual(dispatched, emails.slice(0, 3))
+    await onExit(workers[1], 1)
+    assert.equal(dispatched.length, 3)
+    await onExit(workers[0], 0)
+    assert.deepEqual(dispatched, emails.slice(0, 4))
+    await onExit(workers[2], 0)
+    await onExit(workers[3], 0)
+    assert.deepEqual(dispatched, emails)
+    await onExit(workers[4], 0)
+    assert.equal(exits.mock.callCount(), 0)
+    await onExit(workers[5], 0)
+    await completion
+    assert.equal(exits.mock.calls[0].arguments[0], 1)
+    assert.equal(bot.utils.wait.mock.callCount(), 0)
+})
 
 for (const app of ['未知', '0']) {
     test('log parser preserves an App allowance of ' + app, async () => {

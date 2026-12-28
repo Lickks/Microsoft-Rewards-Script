@@ -1,0 +1,35 @@
+/* global document */
+const assert = require('node:assert/strict')
+const test = require('node:test')
+const { chromium } = require('patchright')
+require('ts-node/register/transpile-only')
+const { Login } = require('../../src/browser/auth/Login.ts')
+
+test('KMSI rechecks the prompt and scopes confirmation to the current page', async t => {
+    const browser = await chromium.launch({ headless: true })
+    t.after(() => browser.close())
+    const page = await browser.newPage()
+    const logs = []
+    const log = (...args) => logs.push(args.join(' '))
+    const login = new Login({ isMobile: false, logger: { info: log, warn: log, debug: log } })
+    const prompt = '<div data-testid="kmsiVideo">prompt</div>'
+    const button = '<button data-testid="primaryButton" onclick="document.body.textContent=123">private-label</button>'
+    const handle = () => login.handleState('KMSI_PROMPT', page, {})
+    await page.setContent(button)
+    assert.equal(await handle(), true)
+    assert.equal(await page.locator('button').count(), 1)
+    await page.setContent(prompt + button.replace('<button ', '<button disabled '))
+    await page.evaluate(() => setTimeout(() => document.querySelector('button').removeAttribute('disabled'), 500))
+    assert.equal(await handle(), true)
+    assert.equal(await page.locator('body').innerText(), '123')
+    await page.setContent(prompt + button + button)
+    assert.equal(await handle(), false)
+    assert.equal(await page.locator('button').count(), 2)
+    await page.setContent(prompt)
+    await page.evaluate(html => setTimeout(() => { document.body.innerHTML = html }, 500), button)
+    assert.equal(await handle(), true)
+    assert.equal(await page.locator('button').count(), 1)
+    assert.match(logs.join(' '), /提示已消失/)
+    assert.match(logs.join(' '), /可见确认按钮数=2/)
+    assert.doesNotMatch(logs.join(' '), /private-label/)
+})

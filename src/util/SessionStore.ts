@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
+import { personal, withoutPersonalMailbox } from './OutlookState'
 
 import type { BrowserContext } from 'patchright'
 import type { BrowserFingerprintWithHeaders } from 'fingerprint-generator'
@@ -42,43 +43,121 @@ function removeExpiredCookies(storageState: StorageState): {
     }
 }
 
-function getDb(sessionPath: string): DatabaseSync {
-    if (db) return db
-
+function openDb(sessionPath: string, filename: string): DatabaseSync {
     const dir = path.resolve(process.cwd(), sessionPath)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     try {
         fs.chmodSync(dir, 0o700)
     } catch {}
 
-    const dbPath = path.join(dir, 'sessions.db')
-    db = new DatabaseSync(dbPath)
+    const dbPath = path.join(dir, filename)
+    const database = new DatabaseSync(dbPath)
     try {
         fs.chmodSync(dbPath, 0o600)
     } catch {}
 
-    db.exec('PRAGMA journal_mode = WAL')
-    db.exec('PRAGMA busy_timeout = 5000')
-    db.exec('PRAGMA synchronous = NORMAL')
-    db.exec(`
-        CREATE TABLE IF NOT EXISTS sessions (
-            email         TEXT NOT NULL,
-            platform      TEXT NOT NULL,
-            storage_state TEXT,
-            fingerprint   TEXT,
-            updated_at    INTEGER NOT NULL,
-            PRIMARY KEY (email, platform)
-        )
-    `)
-    db.exec(`
-        CREATE TABLE IF NOT EXISTS account_metadata (
-            email           TEXT PRIMARY KEY COLLATE NOCASE,
-            resolved_region TEXT,
-            updated_at      INTEGER NOT NULL
-        )
-    `)
+    try {
+        database.exec('PRAGMA busy_timeout = 5000')
+        database.exec('PRAGMA journal_mode = WAL')
+        database.exec('PRAGMA synchronous = NORMAL')
+        database.exec(`
+            CREATE TABLE IF NOT EXISTS sessions (
+                email         TEXT NOT NULL,
+                platform      TEXT NOT NULL,
+                storage_state TEXT,
+                fingerprint   TEXT,
+                updated_at    INTEGER NOT NULL,
+                PRIMARY KEY (email, platform)
+            );
+            CREATE TABLE IF NOT EXISTS account_metadata (
+                email           TEXT PRIMARY KEY COLLATE NOCASE,
+                resolved_region TEXT,
+                updated_at      INTEGER NOT NULL
+            );
+        `)
 
-    return db
+        return database
+    } catch (error) {
+        database.close()
+        throw error
+    }
+}
+
+function getDb(sessionPath: string): DatabaseSync {
+    return (db ??= openDb(sessionPath, 'sessions.db'))
+}
+
+// A failed or cancelled mailbox visit must leave its previous record untouched.
+export function loadDesktopOutlook(sessionPath: string, email: string): StorageState | null {
+    const file = path.resolve(sessionPath, personal.file)
+    if (!fs.existsSync(file)) return null
+    const database = new DatabaseSync(file, { readOnly: true })
+    try {
+        const row = database
+            .prepare("SELECT storage_state FROM sessions WHERE email = ? AND platform = 'desktop'")
+            .get(email.toLowerCase())
+        if (typeof row?.storage_state !== 'string') return null
+        const state = JSON.parse(row.storage_state) as StorageState
+        return removeExpiredCookies(state).storageState
+    } finally {
+        database.close()
+    }
+}
+
+export function saveDesktopOutlook(
+    sessionPath: string,
+    email: string,
+    state: StorageState,
+    fingerprint?: BrowserFingerprintWithHeaders
+) {
+    const { storageState } = removeExpiredCookies(state)
+    if (!storageState.cookies.length) throw new Error('未取得有效的邮箱会话')
+    const key = email.toLowerCase()
+    const serialized = JSON.stringify(storageState)
+    const database = openDb(sessionPath, personal.file)
+    try {
+        database.exec('BEGIN IMMEDIATE')
+        const read = database.prepare(
+            "SELECT storage_state, updated_at FROM sessions WHERE email = ? AND platform = 'desktop'"
+        )
+        const previous = database
+            .prepare(
+                `
+            SELECT updated_at, CASE WHEN json_valid(storage_state) THEN json_array_length(storage_state, '$.cookies') END AS count
+            FROM sessions WHERE email = ? AND platform = 'desktop'
+        `
+            )
+            .get(key)
+        const updatedAt = Date.now()
+        database
+            .prepare(
+                `
+            INSERT INTO sessions (email, platform, storage_state, fingerprint, updated_at)
+            VALUES (?, 'desktop', ?, ?, ?)
+            ON CONFLICT(email, platform) DO UPDATE SET
+                storage_state = excluded.storage_state,
+                fingerprint = COALESCE(excluded.fingerprint, sessions.fingerprint),
+                updated_at = excluded.updated_at
+        `
+            )
+            .run(key, serialized, fingerprint ? JSON.stringify(fingerprint) : null, updatedAt)
+        const written = read.get(key)
+        if (written?.storage_state !== serialized || written.updated_at !== updatedAt) {
+            throw new Error('邮箱会话回读校验失败')
+        }
+        database.exec('COMMIT')
+        return {
+            previousCount: previous ? previous.count : 0,
+            previousAt: previous?.updated_at,
+            updatedAt,
+            count: storageState.cookies.length
+        }
+    } catch (error) {
+        if (database.isTransaction) database.exec('ROLLBACK')
+        throw error
+    } finally {
+        database.close()
+    }
 }
 
 export function loadSession(
@@ -120,8 +199,9 @@ export function saveStorageState(
     email: string,
     isMobile: boolean,
     storageState: StorageState
-): void {
-    const sanitized = removeExpiredCookies(storageState).storageState
+): { cookies: number; origins: number } {
+    // Checkpoints and browser shutdown also run while a paired session is in use.
+    const sanitized = removeExpiredCookies(isMobile ? storageState : withoutPersonalMailbox(storageState)).storageState
 
     getDb(sessionPath)
         .prepare(
@@ -131,6 +211,7 @@ export function saveStorageState(
              DO UPDATE SET storage_state = excluded.storage_state, updated_at = excluded.updated_at`
         )
         .run(email, platformOf(isMobile), JSON.stringify(sanitized), Date.now())
+    return { cookies: sanitized.cookies.length, origins: sanitized.origins.length }
 }
 
 export function saveFingerprint(

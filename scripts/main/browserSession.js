@@ -1,17 +1,26 @@
 /* global window */
 
-import { chromium } from 'patchright'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { newInjectedContext } from 'fingerprint-injector'
+import {
+    launchSessionBrowser,
+    personalDbPath,
+    shouldOpenOutlook,
+    withPersonalMailbox
+} from './outlookSession.js'
+import { navigateOutlook } from '../../src/util/OutlookState.js'
 import {
     getDirname,
     getProjectRoot,
     findUnknownOptions,
     log,
     parseArgs,
-    resolveEmailArgument,
+    resolveAccountSelector,
     loadConfig,
     loadAccountsFromEnv,
-    findAccountByEmail,
+    selectAccount,
     buildProxyConfig,
     getSessionDbPath,
     openSessionDb,
@@ -45,65 +54,44 @@ function printHelp() {
 Microsoft Rewards saved-session browser
 
 Usage:
-  npm run open-session -- <account-email> [--platform desktop|mobile]
-  npm run open-session -- --email <account-email> [--platform desktop|mobile]
+  npm run open-session -- <number|account-email> [--outlook] [--platform desktop|mobile]
+  npm run open-session -- --email <account-email> [--outlook] [--platform desktop|mobile]
 
 Options:
+  --account     Select ACCOUNT_N_EMAIL by its number in .env.
   --email       Optional named form of the account email.
-  --platform    Open a specific stored session. Defaults to desktop, then mobile.
+  --outlook     Open Outlook on desktop. ACCOUNT_N_OUTLOOK=true enables this automatically.
+  --platform    Prefer desktop by default. Mobile always opens Rewards only.
   --help        Show this help.
 
 Examples:
+  npm run open-session -- 3
   npm run open-session -- user@example.com
+  npm run open-session -- user@outlook.com --outlook
   npm run open-session -- user@example.com --platform mobile
   npm run open-session -- --email user@example.com --platform desktop
 `)
 }
 
-function failUsage(message) {
-    log('ERROR', message)
-    printHelp()
-    process.exit(1)
+export function parseSessionArgs(argv) {
+    const args = parseArgs(argv, { boolean: ['outlook', 'help', 'h'] })
+    if (args.help || args.h) return null
+    const unknown = findUnknownOptions(args, ['account', 'email', 'platform', 'outlook', 'help', 'h'])
+    if (unknown.length) throw new Error(`Unknown option: --${unknown[0]}`)
+    if (args.outlook !== undefined && args.outlook !== true) throw new Error('--outlook does not accept a value.')
+
+    const platform = args.platform === undefined ? undefined : String(args.platform).trim().toLowerCase()
+    if (platform !== undefined && !['desktop', 'mobile'].includes(platform)) {
+        throw new Error('--platform requires desktop or mobile.')
+    }
+    return {
+        ...resolveAccountSelector(args),
+        platforms: platform ? [platform] : ['desktop', 'mobile'],
+        outlook: args.outlook === true
+    }
 }
 
-const args = parseArgs(process.argv.slice(2), { boolean: ['help', 'h'] })
-if (args.help || args.h) {
-    printHelp()
-    process.exit(0)
-}
-
-const unknownOptions = findUnknownOptions(args, ['email', 'platform', 'help', 'h'])
-if (unknownOptions.length) {
-    failUsage(
-        `Unknown option${unknownOptions.length === 1 ? '' : 's'}: ${unknownOptions.map(v => `--${v}`).join(', ')}`
-    )
-}
-
-let accountEmail
-try {
-    accountEmail = resolveEmailArgument(args)
-} catch (error) {
-    failUsage(error?.message ?? String(error))
-}
-
-const { data: config } = loadConfig(projectRoot)
-
-const accounts = loadAccountsFromEnv(projectRoot)
-const account = findAccountByEmail(accounts, accountEmail)
-if (!account) {
-    log('WARN', `No ACCOUNT_N_* block found in .env for ${accountEmail} - opening without a proxy`)
-}
-
-function platformsToTry() {
-    if (args.platform === undefined) return ['desktop', 'mobile']
-    if (args.platform === true) failUsage('--platform requires either desktop or mobile after it.')
-
-    const p = String(args.platform).trim().toLowerCase()
-    if (p === 'mobile' || p === 'desktop') return [p]
-    failUsage(`Invalid --platform value "${args.platform}"; expected desktop or mobile.`)
-}
-
-async function configureMediaBlocking(context) {
+async function configureMediaBlocking(context, config) {
     if (!config.experimental?.blockMedia) return
 
     await context.route('**/*', async route => {
@@ -119,40 +107,96 @@ async function configureMediaBlocking(context) {
     log('INFO', 'Media loading disabled (image/media requests blocked; HTTP cache disabled by routing)')
 }
 
-async function main() {
-    const { dbPath, exists } = getSessionDbPath(projectRoot, config.sessionPath)
-    if (!exists) {
-        log('ERROR', `No sessions.db found (looked for ${dbPath})`)
-        log('ERROR', 'Run the bot at least once so a session is stored for this account.')
-        process.exit(1)
+export async function openSessionTabs(context, outlook) {
+    const rewardsPage = await context.newPage()
+    if (!outlook) {
+        await rewardsPage.goto(REWARDS_URL, { waitUntil: 'domcontentloaded' })
+        return
     }
 
-    const db = openSessionDb(dbPath, { readonly: true })
-
-    let session = null
-    let platform = null
-    for (const p of platformsToTry()) {
+    // Both tabs share one browser context and a single Microsoft sign-in.
+    const mailPage = await context.newPage()
+    const navigate = async (page, name, load) => {
         try {
-            const row = loadSessionRow(db, accountEmail, p)
-            if (row && (row.storageState || row.fingerprint)) {
-                session = row
-                platform = p
-                break
-            }
-        } catch (error) {
-            log('WARN', `Could not read ${p} session: ${error.message}`)
+            await load()
+        } catch {
+            if (!page.isClosed()) log('WARN', `${name} 页面加载未完成，请检查该标签页或刷新重试。`)
         }
     }
-    closeSessionDb(db)
+    await Promise.all([
+        navigate(rewardsPage, 'Rewards', () => rewardsPage.goto(REWARDS_URL, { waitUntil: 'domcontentloaded' })),
+        navigate(mailPage, 'Outlook', () => navigateOutlook(mailPage))
+    ])
+}
+
+export function readBrowserSession(dbPath, email, platforms, { paired = false, outlook = paired } = {}) {
+    const db = openSessionDb(dbPath, { readonly: true })
+    try {
+        for (const platform of platforms) {
+            let row
+            try {
+                row = loadSessionRow(db, email, platform)
+            } catch {
+                log('WARN', `Could not read ${platform} session.`)
+                continue
+            }
+            if (!row?.storageState && (outlook || !row?.fingerprint)) continue
+            const session = { ...row, platform, openOutlook: shouldOpenOutlook(outlook, platform) }
+            if (!session.openOutlook || !paired) return session
+
+            const mailPath = personalDbPath(dbPath)
+            if (!fs.existsSync(mailPath)) return session
+            let mailDb
+            try {
+                mailDb = openSessionDb(mailPath, { readonly: true })
+                const mail = loadSessionRow(mailDb, email.toLowerCase(), 'desktop')
+                if (mail?.storageState) {
+                    session.storageState = withPersonalMailbox(row.storageState, mail.storageState)
+                }
+            } catch {
+                log('WARN', '无法恢复桌面端 Outlook 会话，将尝试微软单点登录。')
+            } finally {
+                if (mailDb) closeSessionDb(mailDb)
+            }
+            return session
+        }
+    } finally {
+        closeSessionDb(db)
+    }
+}
+
+async function main() {
+    let options
+    try {
+        options = parseSessionArgs(process.argv.slice(2))
+    } catch (error) {
+        log('ERROR', error.message)
+        process.exitCode = 1
+        return printHelp()
+    }
+    if (!options) return printHelp()
+
+    const { data: config } = loadConfig(projectRoot)
+    const account = selectAccount(loadAccountsFromEnv(projectRoot), options)
+    const accountEmail = account?.email ?? options.email
+    const outlook = options.outlook || account?.outlook === true
+    if (!account) log('WARN', `No ACCOUNT_N_* block found in .env for ${accountEmail} - opening without a proxy`)
+    const { dbPath, exists } = getSessionDbPath(projectRoot, config.sessionPath)
+    const session =
+        exists && readBrowserSession(dbPath, accountEmail, options.platforms, { outlook, paired: account?.outlook })
 
     if (!session) {
-        log('ERROR', `No stored session for ${accountEmail} in ${dbPath}`)
-        log('ERROR', 'Run the bot first, or double-check the email.')
-        process.exit(1)
+        const hint = account
+            ? `请先运行 npm run manual-login -- ${account.slot} --platform ${options.platforms[0]}`
+            : '请先检查 .env 中的邮箱配置。'
+        throw new Error(`未找到对应的 Rewards 会话。${hint}`)
     }
 
+    const { storageState, fingerprint, platform, openOutlook } = session
     const isMobile = platform === 'mobile'
-    const { storageState, fingerprint } = session
+    if (isMobile && outlook) {
+        log('INFO', '移动端仅打开 Rewards。要同时打开 Outlook，请使用桌面端会话。')
+    }
     const useInjector = Boolean(fingerprint)
     const cookieCount = storageState?.cookies?.length ?? 0
     const screen = fingerprint?.fingerprint?.screen
@@ -165,7 +209,7 @@ async function main() {
     }
 
     log('INFO', `Session: ${accountEmail} (${platform})`)
-    log('INFO', '  Engine: bundled patched Chromium')
+    log('INFO', '  Engine: Chromium')
     log('INFO', `  Cookies: ${cookieCount}`)
     log('INFO', `  Fingerprint: ${fingerprint ? 'Yes' : 'No'}`)
     log('INFO', `  Fingerprint injector: ${useInjector ? 'Yes' : 'No (real browser)'}`)
@@ -177,12 +221,12 @@ async function main() {
     const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0
     const sandboxArgs =
         process.platform === 'linux' && runningAsRoot ? ['--no-sandbox', '--disable-setuid-sandbox'] : []
-    const ignoreCertificateErrors = Boolean(proxy && config.proxy?.ignoreCertificateErrors)
+    const ignoreCertificateErrors = Boolean(!outlook && proxy && config.proxy?.ignoreCertificateErrors)
     const certArgs = ignoreCertificateErrors
         ? ['--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--ignore-ssl-errors']
         : []
 
-    const browser = await chromium.launch({
+    const browser = await launchSessionBrowser(outlook, {
         headless: false,
         ...(proxy ? { proxy } : {}),
         args: [...BROWSER_ARGS, ...sandboxArgs, ...certArgs]
@@ -238,23 +282,21 @@ async function main() {
         })
     }
 
-    await configureMediaBlocking(context)
-
-    const page = await context.newPage()
-    await page.goto(REWARDS_URL, { waitUntil: 'domcontentloaded' })
-
-    log('SUCCESS', 'Browser opened with session loaded')
-    log('INFO', `Navigated to: ${REWARDS_URL}`)
-    log('INFO', 'Press Ctrl+C to close.')
-
     setupCleanupHandlers(async () => {
         if (browser?.isConnected?.()) {
             await browser.close()
         }
     })
+
+    if (!openOutlook) await configureMediaBlocking(context, config)
+    else log('INFO', '将用同一会话打开 Rewards 和 Outlook。若微软提示验证，请在邮箱标签页完成。')
+    await openSessionTabs(context, openOutlook)
+    log('INFO', 'Press Ctrl+C to close.')
 }
 
-main().catch(error => {
-    log('ERROR', 'browserSession failed:', error?.message ?? error)
-    process.exit(1)
-})
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    main().catch(error => {
+        log('ERROR', 'browserSession failed:', error?.message ?? error)
+        process.exit(1)
+    })
+}

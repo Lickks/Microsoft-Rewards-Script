@@ -46,6 +46,7 @@ async function loadBotValidator(projectRoot, override) {
 
 const BOOL_KEYS = [
     'headless',
+    'sharedAccountQueue',
     'errorDiagnostics',
     'ensureStreakProtection',
     'autoClaimPunchcardRewards',

@@ -5,6 +5,7 @@ export interface Config {
     headless: boolean
     browserChannel?: BrowserChannel
     clusters: number
+    sharedAccountQueue: boolean
     errorDiagnostics: boolean
     ensureStreakProtection: boolean
     autoClaimPunchcardRewards: boolean

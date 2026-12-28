@@ -217,6 +217,7 @@ export class Login {
             [this.selectors.otpInput, 'OTP_CODE_ENTRY']
         ]
 
+        const scanStarted = Date.now()
         const [results, identityBanner, primaryButton, passwordEntry, footerAction, footerActionText] =
             await Promise.all([
                 Promise.all(
@@ -237,6 +238,13 @@ export class Login {
             ])
 
         const visibleStates = results.filter((s): s is LoginState => s !== null)
+        if (visibleStates.includes('KMSI_PROMPT')) {
+            this.bot.logger.debug(
+                this.bot.isMobile,
+                'LOGIN-KMSI',
+                `检测耗时=${Date.now() - scanStarted}ms | 主按钮曾可见=${primaryButton} | 地址变化=${url.href !== page.url()}`
+            )
+        }
         if (visibleStates.length > 0) {
             this.bot.logger.debug(this.bot.isMobile, 'DETECT-STATE', `可见状态: [${visibleStates.join(', ')}]`)
         }
@@ -245,6 +253,7 @@ export class Login {
         if (
             identityBanner &&
             primaryButton &&
+            !results.includes('KMSI_PROMPT') &&
             !passwordEntry &&
             !results.includes('2FA_TOTP') &&
             !results.includes('RECOVERY_EMAIL_INPUT') &&
@@ -312,6 +321,44 @@ export class Login {
 
         this.bot.logger.debug(this.bot.isMobile, 'DETECT-STATE', `返回第一个找到的状态: ${foundStates[0]}`)
         return foundStates[0] as LoginState
+    }
+
+    private async handleKmsi(page: Page): Promise<boolean> {
+        const { logger, isMobile } = this.bot
+        const start = Date.now()
+        const initialUrl = page.url()
+        const marker = page.locator(this.selectors.kmsiVideo).first()
+        // Keep the prompt guard on the locator during retries, even if the next page reuses primaryButton.
+        const confirm = page.locator(`body:has(${this.selectors.kmsiVideo}:visible) ${this.selectors.primaryButton}:visible`)
+        const snapshot = async (stage: string) => {
+            const visible = await marker.isVisible().catch(() => false)
+            const count = await confirm.count().catch(() => -1)
+            const enabled = count === 1 && (await confirm.isEnabled({ timeout: 300 }).catch(() => false))
+            logger.info(
+                isMobile,
+                'LOGIN-KMSI',
+                `${stage} | 提示可见=${visible} | 可见确认按钮数=${count} | 可用=${enabled} | 地址变化=${page.url() !== initialUrl} | 页面已关闭=${page.isClosed()} | 耗时=${Date.now() - start}ms`
+            )
+            return visible
+        }
+        if (!(await snapshot('点击前'))) {
+            logger.info(isMobile, 'LOGIN-KMSI', '提示已消失，重新检测登录状态')
+            return !page.isClosed()
+        }
+        try {
+            await confirm.click({ timeout: 5000 })
+        } catch (error) {
+            const reason = error instanceof Error && error.name === 'TimeoutError' ? '点击超时' : '点击失败'
+            if (!(await snapshot(reason)) && !page.isClosed()) {
+                logger.info(isMobile, 'LOGIN-KMSI', '点击期间提示已消失，重新检测登录状态')
+                return true
+            }
+            logger.warn(isMobile, 'LOGIN-KMSI', '未能确认保持登录，停止本次登录')
+            return false
+        }
+        await marker.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+        await snapshot('已点击，等待下一轮验证登录状态')
+        return !page.isClosed()
     }
 
     private async checkSelector(page: Page, selector: string): Promise<boolean> {
@@ -742,17 +789,8 @@ export class Login {
             }
 
             // 保持登录 / KMSI 确认
-            case 'KMSI_PROMPT': {
-                this.bot.logger.info(this.bot.isMobile, 'LOGIN', '接受KMSI提示')
-                const clicked = await this.bot.browser.utils.ghostClick(page, this.selectors.primaryButton)
-                if (!clicked) {
-                    this.bot.logger.warn(this.bot.isMobile, 'LOGIN', '无法接受KMSI提示')
-                    return false
-                }
-                await this.waitForIdle(page, 'after KMSI acceptance')
-                this.bot.logger.info(this.bot.isMobile, 'LOGIN', 'KMSI提示已接受')
-                return true
-            }
+            case 'KMSI_PROMPT':
+                return this.handleKmsi(page)
 
             // Passkey prompt/error - skip back to a supported sign-in method
             case 'PASSKEY_VIDEO':
@@ -884,7 +922,12 @@ export class Login {
             'LOGIN',
             `保存会话 | cookies=${storageState.cookies.length} | origins=${storageState.origins.length}`
         )
-        saveStorageState(this.bot.config.sessionPath, account.email, this.bot.isMobile, storageState)
+        const saved = saveStorageState(this.bot.config.sessionPath, account.email, this.bot.isMobile, storageState)
+        this.bot.logger.info(
+            this.bot.isMobile,
+            'SESSION',
+            `Rewards 已写入 sessions.db | Cookie数=${saved.cookies} | origins=${saved.origins}`
+        )
 
         await configureMediaBlocking(this.bot, context)
         this.bot.logger.info(this.bot.isMobile, 'LOGIN', '登录完成，会话已保存')

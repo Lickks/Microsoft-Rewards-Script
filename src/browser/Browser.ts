@@ -3,10 +3,12 @@ import { newInjectedContext } from 'fingerprint-injector'
 import { BrowserFingerprintWithHeaders, FingerprintGenerator } from 'fingerprint-generator'
 
 import type { MicrosoftRewardsBot } from '../index'
-import { loadSession, saveFingerprint } from '../util/SessionStore'
+import { loadDesktopOutlook, loadSession, saveFingerprint } from '../util/SessionStore'
+import { withPersonalMailbox } from '../util/OutlookState'
 import { fingerprintMatchesLocale } from '../util/Locale'
 import { formatBrowserProxyServer } from '../util/Proxy'
 import { UserAgentManager } from './UserAgent'
+import { launchSessionBrowser } from './SessionBrowser'
 import { URLs } from '../constants/urls'
 
 import type { Account } from '../interface/Account'
@@ -20,6 +22,7 @@ https://www.browserscan.net/
 */
 
 interface BrowserCreationResult {
+    restoredDesktop?: boolean
     context: BrowserContext
     fingerprint: BrowserFingerprintWithHeaders
 }
@@ -48,7 +51,7 @@ class Browser {
         this.userAgentManager = new UserAgentManager(bot)
     }
 
-    async createBrowser(account: Account): Promise<BrowserCreationResult> {
+    async createBrowser(account: Account, restoreOutlook = false): Promise<BrowserCreationResult> {
         const headless = this.bot.config.headless
         const channel = this.bot.config.browserChannel ?? 'chromium'
         // 真实 Edge 依赖系统安装；linux（docker）环境通常没有，回退内置补丁版 Chromium
@@ -110,12 +113,16 @@ class Browser {
                     : `正在启动内置的补丁版 Chromium (Edge UA) | headless=${headless} | platform=${process.platform} | proxy=${hasProxy ? 'yes' : 'no'} | tls=${ignoreCertificateErrors ? 'verification-disabled' : 'verified'} | sandbox=${sandboxDisabled ? 'disabled-root' : 'enabled'}`
             )
 
-            browser = await rebrowser.chromium.launch({
-                headless,
-                ...(useRealEdge && { channel: 'msedge' as const }),
-                ...(proxyConfig && { proxy: proxyConfig }),
-                args: [...Browser.BROWSER_ARGS, ...sandboxArgs, ...certArgs]
-            })
+            browser = await launchSessionBrowser(
+                account.outlook === true,
+                {
+                    headless,
+                    ...(useRealEdge && { channel: 'msedge' as const }),
+                    ...(proxyConfig && { proxy: proxyConfig }),
+                    args: [...Browser.BROWSER_ARGS, ...sandboxArgs, ...certArgs]
+                },
+                message => this.bot.logger.warn(this.bot.isMobile, 'BROWSER', message)
+            )
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error)
             this.bot.logger.error(this.bot.isMobile, 'BROWSER', `浏览器启动失败: ${errorMessage}`)
@@ -124,6 +131,25 @@ class Browser {
 
         try {
             const session = loadSession(this.bot.config.sessionPath, account.email, this.bot.isMobile)
+            let storageState = session?.storageState
+            if (restoreOutlook && account.outlook && !this.bot.isMobile && !ignoreCertificateErrors) {
+                try {
+                    const mail = loadDesktopOutlook(this.bot.config.sessionPath, account.email)
+                    if (mail) {
+                        storageState = withPersonalMailbox(storageState ?? { cookies: [], origins: [] }, mail)
+                        const mailCookies = mail.cookies.filter(c => c.domain.replace(/^\./, '') === 'outlook.live.com')
+                        this.bot.logger.info(
+                            false,
+                            'OUTLOOK',
+                            `已读取 outlook.db | 邮箱专属 Cookie数=${mailCookies.length} | 共享登录状态来自 Rewards`
+                        )
+                    } else {
+                        this.bot.logger.info(false, 'OUTLOOK', 'outlook.db 无桌面邮箱记录，将尝试使用 Rewards 登录状态')
+                    }
+                } catch {
+                    this.bot.logger.warn(false, 'OUTLOOK', '无法恢复邮箱会话，将尝试通过当前微软账号登录')
+                }
+            }
 
             if (session?.storageState) {
                 const ageMinutes = Math.max(0, Math.floor((Date.now() - session.updatedAt) / 60000))
@@ -134,7 +160,11 @@ class Browser {
                         (session.expiredCookiesRemoved ? ` | 已清除过期Cookie=${session.expiredCookiesRemoved}` : '')
                 )
             } else {
-                this.bot.logger.info(this.bot.isMobile, 'SESSION', '未找到已保存的浏览器会话；可能需要登录')
+                this.bot.logger.info(
+                    this.bot.isMobile,
+                    'SESSION',
+                    `sessions.db 未找到 Rewards 登录状态 | 已有指纹=${Boolean(session?.fingerprint)} | 可能需要登录`
+                )
             }
 
             const shouldUseFingerprint = this.bot.isMobile
@@ -156,7 +186,7 @@ class Browser {
                     locale: this.bot.accountLocale.locale,
                     viewport: { width: 1920, height: 1080 },
                     // Restore cookies
-                    ...(session?.storageState ? { storageState: session.storageState } : {}),
+                    ...(storageState ? { storageState } : {}),
                     // headless 下真 Edge 的 UA 带 HeadlessChrome 标记，用修正后的真实 UA 覆盖
                     ...(headless && { userAgent: await this.resolveNativeUserAgent(browser) })
                 })
@@ -186,7 +216,7 @@ class Browser {
                         permissions: [],
                         ignoreHTTPSErrors: ignoreCertificateErrors,
                         // Restore cookies
-                        ...(session?.storageState ? { storageState: session.storageState } : {}),
+                        ...(storageState ? { storageState } : {}),
                         ...(this.bot.isMobile
                             ? {
                                   isMobile: true,
@@ -230,7 +260,7 @@ class Browser {
             )
             this.bot.logger.debug(this.bot.isMobile, 'BROWSER-FINGERPRINT', JSON.stringify(fingerprint))
 
-            return { context, fingerprint }
+            return { context, fingerprint, restoredDesktop: !this.bot.isMobile && Boolean(session?.storageState) }
         } catch (error) {
             await browser.close().catch(() => {})
             throw error

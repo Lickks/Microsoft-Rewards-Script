@@ -8,12 +8,16 @@ import type { BrowserFingerprintWithHeaders } from 'fingerprint-generator'
 import Browser from './browser/Browser'
 import BrowserFunc from './browser/BrowserFunc'
 import BrowserUtils from './browser/BrowserUtils'
+import { beginOutlookVisit, refreshOutlook } from './browser/Outlook'
 import ReactFunc from './browser/ReactFunc'
 import type { PageSnapshot } from './browser/ReactFunc'
 
 import { IpcLog, Logger, formatLocalTimestamp } from './logging/Logger'
 import Utils, { isBrowserClosedError } from './util/Utils'
 import { loadAccounts, loadConfig } from './util/Load'
+import { RunTotals, totalRunRounds, type AccountStats } from './util/RunRounds'
+import { parseWifiPlan, runWifiGroups, type WifiPlan } from './util/WifiGroups'
+import { WifiManager } from './util/WifiManager'
 import { closeSessionStore, loadResolvedRegion, saveResolvedRegion } from './util/SessionStore'
 import { checkNodeVersion } from './util/Validator'
 import { normalizeCountry, resolveAccountLocale } from './util/Locale'
@@ -41,19 +45,10 @@ interface ExecutionContext {
     account: Account
 }
 
-interface BrowserSession {
+export interface BrowserSession {
+    outlookVisit?: ReturnType<typeof beginOutlookVisit>
     context: BrowserContext
     fingerprint: BrowserFingerprintWithHeaders
-}
-
-interface AccountStats {
-    email: string
-    initialPoints: number
-    finalPoints: number
-    collectedPoints: number
-    duration: number
-    success: boolean
-    error?: string
 }
 
 interface AccountRunResult {
@@ -127,10 +122,11 @@ export class MicrosoftRewardsBot {
         return (ctx ?? this.fingerprintMobile ?? this.fingerprintDesktop) as BrowserFingerprintWithHeaders
     }
 
-    private activeWorkers: number
-    private exitedWorkers: number[]
     private browserFactory: Browser = new Browser(this)
     private accounts: Account[]
+    private rounds = 1
+    private singleAccount = false
+    private wifiSummary?: { skipped: number; notes: string[] }
     private searchManager: SearchManager
     private login = new Login(this)
 
@@ -158,8 +154,6 @@ export class MicrosoftRewardsBot {
             react: new ReactFunc(this)
         }
         this.config = loadConfig()
-        this.activeWorkers = this.config.clusters
-        this.exitedWorkers = []
     }
 
     get isMobile(): boolean {
@@ -266,11 +260,28 @@ export class MicrosoftRewardsBot {
         }
     }
 
-    async run(): Promise<void> {
+    async run(args: string[] = []): Promise<void> {
+        if (args.includes('--single')) {
+            const target = args[1]?.trim().toLowerCase()
+            if (args[0] !== '--single' || args.length !== 2 || !target) {
+                throw new Error('用法：npm run start:one -- <账号编号或完整邮箱>')
+            }
+            const matches = this.accounts.filter(account =>
+                /^[1-9]\d*$/.test(target) ? String(account.slot) === target : account.email.toLowerCase() === target
+            )
+            if (matches.length !== 1) throw new Error('无法唯一确定账号，请检查 .env 中的账号编号或完整邮箱')
+            this.accounts = matches
+            this.singleAccount = true
+        }
         const totalAccounts = this.accounts.length
         const runStartTime = Date.now()
 
         configureHumanize(this)
+
+        if (!cluster.isPrimary) {
+            this.runWorker()
+            return
+        }
 
         this.logger.info(
             'main',
@@ -278,135 +289,186 @@ export class MicrosoftRewardsBot {
             `启动微软奖励脚本 | v${pkg.version} | 账户数: ${totalAccounts} | 集群数: ${this.config.clusters}`
         )
 
-        if (this.config.clusters <= 1 || cluster.isPrimary) {
-            if (shouldSkipRunToday()) {
-                this.logger.info(
-                    'main',
-                    'RUN-SKIP',
-                    '今天已成功完成过一次运行，按 humanize.skipWhenCompletedToday 跳过本次运行'
-                )
-                process.exit(0)
-            }
-
-            await waitForQuietHours()
-        }
-
-        // 主进程启动时检查 ClawBot 凭证：缺失则弹出扫码登录（worker 不重复触发）
-        if (cluster.isPrimary) {
-            await ensureClawBotReady(this.config.webhook?.clawbot)
-        }
-
-        if (this.config.clusters > 1) {
-            if (cluster.isPrimary) {
-                await this.runMaster(runStartTime)
-            } else {
-                this.runWorker(runStartTime)
-            }
-        } else {
-            await this.runTasks(this.accounts, runStartTime)
-        }
-    }
-
-    private async runMaster(runStartTime: number): Promise<void> {
-        void this.logger.info('main', 'CLUSTER-PRIMARY', `主进程已启动 | PID: ${process.pid}`)
-
-        const rawChunks = this.utils.chunkArray(this.accounts, this.config.clusters)
-        const accountChunks = rawChunks.filter(c => c && c.length > 0)
-        this.activeWorkers = accountChunks.length
-
-        const allAccountStats: AccountStats[] = []
-        let hadWorkerFailure = false
-
-        for (const [chunkIndex, chunk] of accountChunks.entries()) {
-            if (chunkIndex > 0) {
-                await this.waitBeforeNextAccount(chunk[0]?.email)
-            }
-
-            const worker = cluster.fork()
-            worker.send?.({ chunk, runStartTime })
-
-            worker.on('message', (msg: { __ipcLog?: IpcLog; __stats?: AccountStats[] }) => {
-                if (msg.__stats) {
-                    allAccountStats.push(...msg.__stats)
-                }
-
-                const log = msg.__ipcLog
-                if (log && typeof log.content === 'string') {
-                    const { webhook } = this.config
-                    const { content, level } = log
-
-                    if (webhook.discord?.enabled && webhook.discord.url) {
-                        sendDiscord(webhook.discord.url, content, level)
-                    }
-                    if (webhook.ntfy?.enabled && webhook.ntfy.url) {
-                        sendNtfy(webhook.ntfy, content, level)
-                    }
-                    if (webhook.telegram?.enabled && webhook.telegram.botToken && webhook.telegram.chatId) {
-                        sendTelegram(webhook.telegram, content, level)
-                    }
-                }
-            })
-        }
-
-        const onWorkerExit = async (worker: Worker, code?: number, signal?: string): Promise<void> => {
-            const { pid } = worker.process
-
-            if (!pid || this.exitedWorkers.includes(pid)) {
-                return
-            }
-
-            this.exitedWorkers.push(pid)
-            this.activeWorkers -= 1
-
-            const failed = (code ?? 0) !== 0 || Boolean(signal)
-            if (failed) {
-                hadWorkerFailure = true
-            }
-
-            this.logger.warn(
+        this.rounds = this.singleAccount ? 1 : totalRunRounds()
+        const wifi = parseWifiPlan(this.accounts, this.config.clusters)
+        if (!this.singleAccount && shouldSkipRunToday()) {
+            this.logger.info(
                 'main',
-                'CLUSTER-WORKER-EXIT',
-                `worker ${pid} 退出 | 代码: ${code ?? 'n/a'} | 信号: ${signal ?? 'n/a'} | 活跃worker数: ${this.activeWorkers}`
+                'RUN-SKIP',
+                '今天已成功完成过一次运行，按 humanize.skipWhenCompletedToday 跳过本次运行'
             )
+            process.exit(0)
+            return
+        }
+        await waitForQuietHours()
+        await ensureClawBotReady(this.config.webhook?.clawbot)
 
-            if (this.activeWorkers <= 0) {
-                hadWorkerFailure ||= allAccountStats.some(stat => !stat.success)
-                const totalCollectedPoints = allAccountStats.reduce((sum, s) => sum + s.collectedPoints, 0)
-                const totalInitialPoints = allAccountStats.reduce((sum, s) => sum + s.initialPoints, 0)
-                const totalFinalPoints = allAccountStats.reduce((sum, s) => sum + s.finalPoints, 0)
-                const totalDurationMinutes = ((Date.now() - runStartTime) / 1000 / 60).toFixed(1)
+        const totals = new RunTotals()
+        const wifiNotes = new Set<string>()
+        let failed = false
+        for (let round = 1; round <= this.rounds; round++) {
+            if (round > 1) await waitForQuietHours()
+            if (this.rounds > 1) this.logger.info('main', 'ROUND-START', `开始第 ${round}/${this.rounds} 轮`)
 
+            let stats: AccountStats[]
+            if (wifi) {
+                const result = await this.runWifiPlan(wifi)
+                stats = result.stats
+                failed ||= result.failed
+                for (const note of result.notes) wifiNotes.add(this.rounds > 1 ? `第 ${round} 轮 | ${note}` : note)
+            } else if (!this.singleAccount && this.config.clusters > 1) {
+                stats = await this.runMaster()
+            } else {
+                stats = await this.runTasks(this.accounts)
+            }
+            totals.addRound(stats)
+            if (this.rounds > 1) {
+                const success = stats.filter(stat => stat.success).length
                 this.logger.info(
                     'main',
-                    'RUN-END',
-                    `${hadWorkerFailure ? '账户处理结束，存在失败活动' : '全部账户完成'} | 处理账户数=${allAccountStats.length} | 获得积分=${totalCollectedPoints} | 原余额=${totalInitialPoints} | 现余额=${totalFinalPoints} | 运行分钟数=${totalDurationMinutes}`,
-                    hadWorkerFailure ? 'red' : 'green'
+                    'ROUND-END',
+                    `第 ${round}/${this.rounds} 轮结束 | 成功=${success} | 失败=${stats.length - success} | 跳过=${totalAccounts - stats.length}`
                 )
-
-                await this.sendPushPlusSummary(allAccountStats, runStartTime, hadWorkerFailure)
-                await this.sendServerChanSummary(allAccountStats, runStartTime, hadWorkerFailure)
-                await this.sendClawBotSummary(allAccountStats, runStartTime, hadWorkerFailure)
-                await flushAllWebhooks()
-
-                if (!hadWorkerFailure) markRunSucceeded()
-                process.exit(hadWorkerFailure ? 1 : 0)
             }
         }
 
-        cluster.on('exit', (worker, code, signal) => {
-            void onWorkerExit(worker, code ?? undefined, signal ?? undefined)
-        })
+        const summary = totals.summary(this.rounds)
+        if (wifi) this.wifiSummary = { skipped: totalAccounts - summary.length, notes: [...wifiNotes] }
+        await this.finishRun(summary, runStartTime, failed)
+    }
 
-        cluster.on('disconnect', worker => {
-            const pid = worker.process?.pid
-            this.logger.warn('main', 'CLUSTER-WORKER-DISCONNECT', `worker ${pid ?? '?'} 已断开连接`)
+    private async runWifiPlan(plan: WifiPlan) {
+        const stats: AccountStats[] = []
+        const { results, restoreError } = await runWifiGroups(
+            plan,
+            new WifiManager(),
+            async account => {
+                const batch = await this.runWorkerBatch([account])
+                stats.push(...batch)
+                return batch[0]?.success === true
+            },
+            (message, warning) => {
+                if (warning) this.logger.warn('main', 'WIFI', message)
+                else this.logger.info('main', 'WIFI', message)
+            }
+        )
+
+        const notes = new Set<string>()
+        for (const { error } of results) if (error) notes.add(error)
+        if (restoreError) notes.add(restoreError)
+        return { stats, notes, failed: Boolean(restoreError) || results.some(result => !result.success) }
+    }
+
+    private forkTasks(
+        chunk: Account[],
+        onStats: (stats: AccountStats[]) => void,
+        onError: (error: Error, source: Worker) => void
+    ): Worker {
+        const worker = cluster.fork()
+        worker.on('message', (msg: { __ipcLog?: IpcLog; __stats?: AccountStats[] }) => {
+            if (msg.__stats) onStats(msg.__stats)
+            const log = msg.__ipcLog
+            if (!log || typeof log.content !== 'string') return
+            const { webhook } = this.config
+            const { content, level } = log
+            if (webhook.discord?.enabled && webhook.discord.url) sendDiscord(webhook.discord.url, content, level)
+            if (webhook.ntfy?.enabled && webhook.ntfy.url) sendNtfy(webhook.ntfy, content, level)
+            if (webhook.telegram?.enabled && webhook.telegram.botToken && webhook.telegram.chatId)
+                sendTelegram(webhook.telegram, content, level)
+        })
+        worker.on('error', error => {
+            this.logger.error('main', 'CLUSTER-WORKER-ERROR', `worker 进程错误: ${error.message}`)
+            onError(error, worker)
+        })
+        worker.send({ chunk }, error => {
+            if (!error) return
+            this.logger.error('main', 'CLUSTER-WORKER-ERROR', `worker 任务发送失败: ${error.message}`)
+            onError(error, worker)
+            worker.kill()
+        })
+        return worker
+    }
+
+    // A round is not complete until the processes owning its browser sessions have exited.
+    private async runWorkerBatch(chunk: Account[]): Promise<AccountStats[]> {
+        let stats: AccountStats[] = []
+        let failure: string | undefined
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const worker = this.forkTasks(
+                    chunk,
+                    batch => {
+                        stats = batch
+                    },
+                    (error, source) => {
+                        failure = error.message
+                        if (!source.process.pid) reject(error)
+                    }
+                )
+                worker.once('exit', (code, signal) => {
+                    // The worker also exits nonzero for a single failed account in an otherwise successful batch.
+                    if (signal || (code !== 0 && !stats.some(stat => !stat.success))) {
+                        failure ??= `进程异常退出（${signal ?? code}）`
+                    }
+                    resolve()
+                })
+            })
+        } catch (error) {
+            failure = error instanceof Error ? error.message : String(error)
+            this.logger.error('main', 'CLUSTER-WORKER-ERROR', `worker 启动失败: ${failure}`)
+        }
+
+        return chunk.map((account, index) => {
+            const stat = stats[index]
+            if (!stat) {
+                return {
+                    slot: account.slot,
+                    email: account.email,
+                    initialPoints: 0,
+                    finalPoints: 0,
+                    collectedPoints: 0,
+                    duration: 0,
+                    success: false,
+                    error: failure ?? '进程退出，未返回结果'
+                }
+            }
+            if (failure) {
+                stat.success = false
+                stat.error ??= failure
+            }
+            return { ...stat, slot: account.slot }
         })
     }
 
-    private runWorker(runStartTimeFromMaster?: number): void {
+    private async runMaster(): Promise<AccountStats[]> {
+        this.logger.info('main', 'CLUSTER-PRIMARY', `主进程已启动 | PID: ${process.pid}`)
+        const sharedQueue = this.config.sharedAccountQueue
+        const pending = sharedQueue ? [...this.accounts] : []
+        const chunks = sharedQueue
+            ? pending.splice(0, this.config.clusters).map(account => [account])
+            : this.utils.chunkArray(this.accounts, this.config.clusters)
+        const stats: AccountStats[] = []
+        const runQueue = async (chunk: Account[]) => {
+            stats.push(...(await this.runWorkerBatch(chunk)))
+            while (pending.length) {
+                const next = pending.shift()
+                if (next) stats.push(...(await this.runWorkerBatch([next])))
+            }
+        }
+
+        const workers: Promise<void>[] = []
+        for (const [index, chunk] of chunks.entries()) {
+            if (!sharedQueue && index > 0) await this.waitBeforeNextAccount(chunk[0]?.email)
+            workers.push(runQueue(chunk))
+        }
+        await Promise.all(workers)
+        return stats
+    }
+
+    private runWorker(): void {
         void this.logger.info('main', 'CLUSTER-WORKER-START', `worker 已生成 | PID: ${process.pid}`)
 
-        process.on('message', async ({ chunk, runStartTime }: { chunk: Account[]; runStartTime: number }) => {
+        process.on('message', async ({ chunk }: { chunk: Account[] }) => {
             void this.logger.info(
                 'main',
                 'CLUSTER-WORKER-TASK',
@@ -414,7 +476,7 @@ export class MicrosoftRewardsBot {
             )
 
             try {
-                const stats = await this.runTasks(chunk, runStartTime ?? runStartTimeFromMaster ?? Date.now())
+                const stats = await this.runTasks(chunk)
 
                 if (process.send) {
                     process.send({ __stats: stats })
@@ -445,11 +507,14 @@ export class MicrosoftRewardsBot {
         const lines: string[] = [
             `每日积分摘要 | ${timestamp}`,
             `状态: ${hadWorkerFailure ? '异常' : '完成'}`,
-            `账户数: ${accountStats.length}`,
+            `账户数: ${accountStats.length + (this.wifiSummary?.skipped ?? 0)}`,
             `总收集积分: +${totalCollectedPoints}`,
             `原始总计: ${totalInitialPoints} → 新总计: ${totalFinalPoints}`,
             `总运行时间: ${totalDurationMinutes}分钟`
         ]
+
+        if (this.wifiSummary) lines.push(this.wifiCounts(accountStats), ...this.wifiSummary.notes)
+        if (this.rounds > 1) lines.push(`执行轮数: ${this.rounds}`)
 
         if (accountStats.length > 0) {
             lines.push('')
@@ -509,7 +574,7 @@ export class MicrosoftRewardsBot {
         await sendClawBot(clawbot, content)
     }
 
-    private async runTasks(accounts: Account[], runStartTime: number): Promise<AccountStats[]> {
+    private async runTasks(accounts: Account[]): Promise<AccountStats[]> {
         const accountStats: AccountStats[] = []
 
         for (const [accountIndex, account] of accounts.entries()) {
@@ -544,7 +609,7 @@ export class MicrosoftRewardsBot {
                 let flowError: string | undefined
                 const result: AccountRunResult | undefined = await this.Main(account).catch(error => {
                     flowError = error instanceof Error ? error.message : String(error)
-                    void this.logger.error(true, 'FLOW', `${accountEmail} 的移动端流程失败: ${flowError}`)
+                    void this.logger.error('main', 'FLOW', `${accountEmail} 的账号流程失败: ${flowError}`)
                     return undefined
                 })
 
@@ -625,30 +690,37 @@ export class MicrosoftRewardsBot {
             }
         }
 
-        if (this.config.clusters <= 1 && cluster.isPrimary) {
-            const hadFailure = accountStats.some(s => !s.success)
-            const totalCollectedPoints = accountStats.reduce((sum, s) => sum + s.collectedPoints, 0)
-            const totalInitialPoints = accountStats.reduce((sum, s) => sum + s.initialPoints, 0)
-            const totalFinalPoints = accountStats.reduce((sum, s) => sum + s.finalPoints, 0)
-            const totalDurationMinutes = ((Date.now() - runStartTime) / 1000 / 60).toFixed(1)
+        return accountStats.map((stat, index) => ({ ...stat, slot: accounts[index]?.slot }))
+    }
 
-            this.logger.info(
-                'main',
-                'RUN-END',
-                `${hadFailure ? '账户处理结束，存在失败活动' : '全部账户完成'} | 处理账户数=${accountStats.length} | 获得积分=${totalCollectedPoints} | 原余额=${totalInitialPoints} | 现余额=${totalFinalPoints} | 运行分钟数=${totalDurationMinutes}`,
-                hadFailure ? 'red' : 'green'
-            )
+    private wifiCounts(stats: AccountStats[]): string {
+        const success = stats.filter(stat => stat.success).length
+        return `成功=${success} | 失败=${stats.length - success} | 跳过=${this.wifiSummary?.skipped ?? 0}`
+    }
 
-            await this.sendPushPlusSummary(accountStats, runStartTime, hadFailure)
-            await this.sendServerChanSummary(accountStats, runStartTime, hadFailure)
-            await this.sendClawBotSummary(accountStats, runStartTime, hadFailure)
-            await flushAllWebhooks()
+    private async finishRun(accountStats: AccountStats[], runStartTime: number, failed = false): Promise<void> {
+        const hadFailure = failed || accountStats.some(s => !s.success)
+        const totalCollectedPoints = accountStats.reduce((sum, s) => sum + s.collectedPoints, 0)
+        const totalInitialPoints = accountStats.reduce((sum, s) => sum + s.initialPoints, 0)
+        const totalFinalPoints = accountStats.reduce((sum, s) => sum + s.finalPoints, 0)
+        const totalDurationMinutes = ((Date.now() - runStartTime) / 1000 / 60).toFixed(1)
 
-            if (!hadFailure) markRunSucceeded()
-            process.exit(hadFailure ? 1 : 0)
-        }
+        this.logger.info(
+            'main',
+            'RUN-END',
+            `${hadFailure ? '账户处理结束，存在失败活动' : '全部账户完成'} | 处理账户数=${accountStats.length} | 获得积分=${totalCollectedPoints} | 原余额=${totalInitialPoints} | 现余额=${totalFinalPoints} | 运行分钟数=${totalDurationMinutes}` +
+                (this.wifiSummary ? ` | ${this.wifiCounts(accountStats)}` : '') +
+                (this.rounds > 1 ? ` | 执行轮数=${this.rounds}` : ''),
+            hadFailure ? 'red' : 'green'
+        )
 
-        return accountStats
+        await this.sendPushPlusSummary(accountStats, runStartTime, hadFailure)
+        await this.sendServerChanSummary(accountStats, runStartTime, hadFailure)
+        await this.sendClawBotSummary(accountStats, runStartTime, hadFailure)
+        await flushAllWebhooks()
+
+        if (!hadFailure && !this.singleAccount) markRunSucceeded()
+        process.exit(hadFailure ? 1 : 0)
     }
 
     private async gapBetweenWorkers(): Promise<void> {
@@ -675,18 +747,26 @@ export class MicrosoftRewardsBot {
         await this.utils.wait(delayMs)
     }
 
-    async createDesktopSession(account: Account): Promise<BrowserSession> {
-        const session = await this.browserFactory.createBrowser(account)
-        this.mainDesktopPage = await session.context.newPage()
-        this.fingerprintDesktop = session.fingerprint
+    async createDesktopSession(account: Account, restoreOutlook = false): Promise<BrowserSession> {
+        const session = await this.browserFactory.createBrowser(account, restoreOutlook)
+        try {
+            this.mainDesktopPage = await session.context.newPage()
+            this.fingerprintDesktop = session.fingerprint
+            this.logger.info(this.isMobile, 'BROWSER', `桌面浏览器已启动 | ${account.email}`)
 
-        this.logger.info(this.isMobile, 'BROWSER', `桌面浏览器已启动 | ${account.email}`)
-
-        await this.login.login(this.mainDesktopPage, account)
-        await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
-        this.cookies.desktop = await session.context.cookies()
-
-        return session
+            const desktop: BrowserSession = session
+            if (restoreOutlook && account.outlook && session.restoredDesktop) {
+                this.logger.info(false, 'OUTLOOK', '复用已保存的桌面会话，与 Rewards 并行打开 Outlook')
+                desktop.outlookVisit = beginOutlookVisit(session.context)
+            }
+            await this.login.login(this.mainDesktopPage, account)
+            await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
+            this.cookies.desktop = await session.context.cookies()
+            return session
+        } catch (error) {
+            await this.browser.func.closeBrowser(session.context, account.email, false)
+            throw error
+        }
     }
 
     async Main(account: Account): Promise<AccountRunResult> {
@@ -775,32 +855,42 @@ export class MicrosoftRewardsBot {
                 this.cookies.mobile = await initialContext.cookies()
                 this.fingerprintMobile = mobileSession.fingerprint
 
-                // 桌面会话预热：登录完立即保存并关闭，把需要人工批准的桌面登录
-                // 挪到运行开头（紧跟移动端批准之后）；后续桌面阶段从 SQLite 恢复会话，不再触发批准
-                // 预热失败（如批准超时无人处理）时置位，后续桌面阶段整体跳过，移动端任务照常跑完
+                // Only this startup step visits Outlook. Later desktop tasks and recovery never reopen the mailbox.
                 let desktopPrewarmFailed = false
-                const prewarmDesktop =
-                    this.config.prewarmDesktopLogin &&
-                    (this.config.workers.doPunchCards ||
-                        this.config.workers.doVisualSearch ||
-                        (this.config.workers.doDesktopSearch && !apiSearch))
-
-                if (prewarmDesktop) {
+                const hasDesktopTasks =
+                    this.config.workers.doPunchCards ||
+                    this.config.workers.doVisualSearch ||
+                    (this.config.workers.doDesktopSearch && !apiSearch)
+                const prewarmDesktop = this.config.prewarmDesktopLogin && hasDesktopTasks
+                const visitOutlook =
+                    account.outlook === true && !(account.proxy.url && this.config.proxy.ignoreCertificateErrors)
+                if (account.outlook && !visitOutlook) {
+                    this.logger.warn('main', 'OUTLOOK', '当前代理禁用了证书验证，已跳过邮箱访问')
+                }
+                if (prewarmDesktop || visitOutlook) {
                     try {
                         await executionContext.run({ isMobile: false, account }, async () => {
-                            desktopSession = await this.createDesktopSession(account)
+                            desktopSession = await this.createDesktopSession(account, visitOutlook)
+                            if (visitOutlook) await refreshOutlook(this, desktopSession, account)
                         })
-                        await closeDesktopSession()
-                        this.logger.info('main', 'FLOW', '桌面会话预热完成 | 后续桌面阶段将直接复用已保存会话')
+                        // Respect explicit prewarming. Otherwise keep the signed-in Rewards tab for desktop work.
+                        if (prewarmDesktop || !hasDesktopTasks) await closeDesktopSession()
+                        if (prewarmDesktop) {
+                            this.logger.info('main', 'FLOW', '桌面会话预热完成 | 后续桌面阶段将直接复用已保存会话')
+                        }
                     } catch (error) {
-                        desktopPrewarmFailed = true
-                        this.logger.warn(
-                            'main',
-                            'FLOW',
-                            `桌面会话预热失败，本轮跳过桌面阶段，移动端任务继续 | 原因=${
-                                error instanceof Error ? error.message : String(error)
-                            }`
-                        )
+                        if (prewarmDesktop) {
+                            desktopPrewarmFailed = true
+                            this.logger.warn(
+                                'main',
+                                'FLOW',
+                                `桌面会话预热失败，本轮跳过桌面阶段，移动端任务继续 | 原因=${
+                                    error instanceof Error ? error.message : String(error)
+                                }`
+                            )
+                        } else {
+                            this.logger.warn('main', 'OUTLOOK', '本次未能启动桌面会话，跳过邮箱并按原计划继续 Rewards')
+                        }
                     }
                 }
 
@@ -957,7 +1047,7 @@ export class MicrosoftRewardsBot {
 
                     if (desktopBrowserNeeded) {
                         await executionContext.run({ isMobile: false, account }, async () => {
-                            desktopSession = await this.createDesktopSession(account)
+                            desktopSession ??= await this.createDesktopSession(account)
                             if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                             if (doVisualSearch) await this.activities.doVisualSearch(data)
                         })
@@ -1024,7 +1114,7 @@ export class MicrosoftRewardsBot {
 
                     if (parallel && !apiSearch && doMobileSearch && doDesktopSearch && !desktopPrewarmFailed) {
                         await executionContext.run({ isMobile: false, account }, async () => {
-                            desktopSession = await this.createDesktopSession(account)
+                            desktopSession ??= await this.createDesktopSession(account)
                             if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                             if (doVisualSearch) await this.activities.doVisualSearch(data)
                         })
@@ -1057,7 +1147,7 @@ export class MicrosoftRewardsBot {
 
                         if (desktopBrowserNeeded) {
                             await executionContext.run({ isMobile: false, account }, async () => {
-                                desktopSession = await this.createDesktopSession(account)
+                                desktopSession ??= await this.createDesktopSession(account)
 
                                 if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                                 if (doVisualSearch) await this.activities.doVisualSearch(data)
@@ -1192,7 +1282,7 @@ async function main(): Promise<void> {
 
     try {
         await rewardsBot.initialize()
-        await rewardsBot.run()
+        await rewardsBot.run(process.argv.slice(2))
     } catch (error) {
         rewardsBot.logger.error('main', 'MAIN-ERROR', error as Error)
         await flushAllWebhooks()

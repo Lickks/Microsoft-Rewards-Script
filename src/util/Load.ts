@@ -132,7 +132,9 @@ export function loadAccounts(): Account[] {
             const password = envStr(`ACCOUNT_${index}_PASSWORD`) ?? ''
 
             accounts.push({
+                slot: Number(index),
                 email,
+                outlook: envBool(`ACCOUNT_${index}_OUTLOOK`, false),
                 password,
                 totpSecret: envStr(`ACCOUNT_${index}_TOTP_SECRET`),
                 recoveryEmail: envStr(`ACCOUNT_${index}_RECOVERY_EMAIL`) ?? '',

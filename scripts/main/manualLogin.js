@@ -7,14 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { FingerprintGenerator } from 'fingerprint-generator'
 import { newInjectedContext } from 'fingerprint-injector'
 import ms from 'ms'
-import { chromium } from 'patchright'
 
+import { launchSessionBrowser, personalDbPath, shouldOpenOutlook, useOutlook } from './outlookSession.js'
 import {
     buildProxyConfig,
     closeSessionDb,
     ensureSessionSchema,
     findUnknownOptions,
-    findAccountByEmail,
     getDirname,
     getProjectRoot,
     getSessionDbPath,
@@ -25,8 +24,9 @@ import {
     log,
     openSessionDb,
     parseArgs,
-    resolveEmailArgument,
-    saveSessionRow
+    resolveAccountSelector,
+    saveSessionRow,
+    selectAccount
 } from '../utils.js'
 
 const REWARDS_LOGIN_URL = 'https://rewards.bing.com/auth/login'
@@ -64,24 +64,27 @@ function printHelp() {
 Microsoft Rewards manual login
 
 Usage:
-  npm run manual-login -- <account-email> [--platform mobile|desktop|both] [--fresh]
+  npm run manual-login -- <number|account-email> [--platform mobile|desktop|both] [--fresh]
   npm run manual-login -- --email <account-email> [--platform mobile|desktop|both] [--fresh]
 
 Options:
+  --account     Select ACCOUNT_N_EMAIL by its number in .env.
   --email       Optional named form of the account email.
   --platform    Session to create. Defaults to mobile; "both" opens them sequentially.
   --fresh       Do not restore existing cookies. An enabled saved fingerprint is still reused.
   --help        Show this help.
 
 Examples:
+  npm run manual-login -- 3
+  npm run manual-login -- 3 --platform both
   npm run manual-login -- user@example.com
   npm run manual-login -- user@example.com --platform desktop
   npm run manual-login -- user@example.com --platform mobile
   npm run manual-login -- --email user@example.com --platform both --fresh
 
-The browser stays open while you sign in manually. Once it remains on a
-Microsoft Rewards page for five continuous seconds, the session is saved and
-the browser closes automatically.
+Rewards is saved after five seconds on the dashboard. Mobile saves Rewards only.
+With ACCOUNT_N_OUTLOOK=true, choose desktop or both to open Outlook once on desktop.
+Check the inbox owner and press Enter in the terminal to save Outlook and close the browser.
 `)
 }
 
@@ -275,7 +278,7 @@ function saveManualSession(dbPath, email, platform, storageState, fingerprint, p
     } catch {}
 }
 
-async function runPlatform({ account, config, dbPath, platform, fresh }) {
+export async function withManualBrowser({ account, config, dbPath, platform, fresh }, useBrowser) {
     const isMobile = platform === 'mobile'
     const stored = loadStoredSession(dbPath, account.email, platform, fresh)
     const locale = resolveLocale(account, stored.resolvedCountry)
@@ -306,13 +309,13 @@ async function runPlatform({ account, config, dbPath, platform, fresh }) {
     const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0
     const sandboxArgs =
         process.platform === 'linux' && runningAsRoot ? ['--no-sandbox', '--disable-setuid-sandbox'] : []
-    const ignoreCertificateErrors = Boolean(proxy && config.proxy?.ignoreCertificateErrors)
+    const ignoreCertificateErrors = Boolean(!account.outlook && proxy && config.proxy?.ignoreCertificateErrors)
     const globalTimeout = resolveGlobalTimeoutMs(config.globalTimeout)
     const certArgs = ignoreCertificateErrors
         ? ['--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--ignore-ssl-errors']
         : []
 
-    const browser = await chromium.launch({
+    const browser = await launchSessionBrowser(account.outlook, {
         headless: false,
         ...(proxy ? { proxy } : {}),
         args: [...BROWSER_ARGS, ...sandboxArgs, ...certArgs]
@@ -360,29 +363,55 @@ async function runPlatform({ account, config, dbPath, platform, fresh }) {
         }
 
         const page = await context.newPage()
-        await page.goto(REWARDS_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: globalTimeout }).catch(error => {
-            log('WARN', `Initial Rewards navigation did not finish cleanly: ${error.message}`)
-        })
-
-        log('INFO', 'Complete the Microsoft sign-in manually in the browser window')
-        await waitForStableRewardsPage(page, browser)
-        if (interrupted) throw new Error('Manual login was interrupted')
-
-        const storageState = await context.storageState()
-        if (!storageState.cookies.length) {
-            throw new Error('Rewards page was detected, but the browser had no cookies to save')
+        const save = storageState => {
+            if (interrupted || page.isClosed()) throw new Error('Manual login was interrupted')
+            if (!storageState.cookies.length) throw new Error('The browser had no cookies to save')
+            saveManualSession(dbPath, account.email, platform, storageState, fingerprint, savesFingerprint)
         }
-
-        saveManualSession(dbPath, account.email, platform, storageState, fingerprint, savesFingerprint)
-        log(
-            'SUCCESS',
-            `Saved ${platform} session for ${account.email} | cookies=${storageState.cookies.length} | origins=${storageState.origins.length}`
-        )
+        await useBrowser({ browser, page, save, fingerprint })
     } finally {
         process.removeListener('SIGINT', onSigInt)
         process.removeListener('SIGTERM', onSigTerm)
         await browser.close().catch(() => {})
     }
+}
+
+export async function runPlatform(options, input = process.stdin) {
+    const { platform, account, dbPath } = options
+    await withManualBrowser(options, async ({ page, browser, save, fingerprint }) => {
+        await page.goto(REWARDS_LOGIN_URL, { waitUntil: 'domcontentloaded' }).catch(error => {
+            log('WARN', `Initial Rewards navigation did not finish cleanly: ${error.message}`)
+        })
+
+        log('INFO', 'Complete the Microsoft sign-in manually in the browser window')
+        await waitForStableRewardsPage(page, browser)
+
+        const storageState = await page.context().storageState()
+        save(storageState)
+        log(
+            'SUCCESS',
+            `Saved ${platform} session for ${account.email} | cookies=${storageState.cookies.length} | origins=${storageState.origins.length}`
+        )
+
+        if (shouldOpenOutlook(account.outlook, platform)) {
+            log('INFO', '桌面端 Rewards 会话已保存。接下来在同一浏览器登录个人 Outlook。')
+            const mailPage = await page.context().newPage()
+            const email = account.email.toLowerCase()
+            const saveMail = state =>
+                saveManualSession(
+                    personalDbPath(dbPath),
+                    email,
+                    platform,
+                    state,
+                    fingerprint,
+                    account.saveFingerprint[platform]
+                )
+            const saved = await useOutlook({ page: mailPage, save: saveMail }, { email, finishOnSave: true }, input)
+            if (!saved) log('WARN', '已跳过 Outlook 保存。Rewards 会话和原有邮箱记录均保留。')
+        } else if (account.outlook) {
+            log('INFO', '移动端仅保存 Rewards。Outlook 只在桌面端登录。')
+        }
+    })
 }
 
 async function main() {
@@ -392,17 +421,17 @@ async function main() {
         return
     }
 
-    const unknownOptions = findUnknownOptions(args, ['email', 'platform', 'fresh', 'help', 'h'])
+    const unknownOptions = findUnknownOptions(args, ['account', 'email', 'platform', 'fresh', 'help', 'h'])
     if (unknownOptions.length) {
         failUsage(
             `Unknown option${unknownOptions.length === 1 ? '' : 's'}: ${unknownOptions.map(v => `--${v}`).join(', ')}`
         )
     }
 
-    let email
+    let selector
     let platforms
     try {
-        email = resolveEmailArgument(args)
+        selector = resolveAccountSelector(args)
         platforms = parsePlatforms(args.platform)
     } catch (error) {
         failUsage(error?.message ?? String(error))
@@ -416,9 +445,9 @@ async function main() {
     const fresh = args.fresh === true
     const { data: fileConfig } = loadConfig(projectRoot)
     const { config, applied: appliedConfigOverrides } = applyManualConfigEnvOverrides(fileConfig)
-    const account = findAccountByEmail(accounts, email)
+    const account = selectAccount(accounts, selector)
     if (!account) {
-        throw new Error(`No ACCOUNT_N_* block found in .env for ${email}`)
+        throw new Error(`No ACCOUNT_N_* block found in .env for ${selector.email}`)
     }
 
     const { dbPath } = getSessionDbPath(projectRoot, config.sessionPath)

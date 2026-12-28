@@ -264,6 +264,12 @@ docker compose restart          # 重启（不重建）
 
 ## ⚙️ 配置参考
 
+单独跑一个账号可执行 `npm run start:one -- 8`（对应 `.env` 的 `ACCOUNT_8_EMAIL`），也可以用完整邮箱代替编号。命令按原 Wi-Fi 分组和任务配置执行一轮，包括该账号已开启的 Outlook 检查。它忽略额外轮次和当天完成标记，也不会写入全体账号的完成标记。
+
+在 `.env` 中设置 `RUN_EXTRA_ROUNDS`，控制一次 `npm start` 在首轮后额外运行几轮。默认 `0`，只执行一轮。设置 `RUN_EXTRA_ROUNDS=2` 时，所有账号共执行三轮。只接受非负整数，修改后下次启动生效。
+
+每轮都会按原来的账号分组和并发设置执行。上一轮所有分组结束后，下一轮才从第一组开始。开启 Outlook 的账号每轮检查一次邮箱。单个账号失败不会取消后续轮次。脚本最后按账号汇总各轮结果，全部轮次成功才记录当天已完成。
+
 > 编辑 `config.json`（Windows）或通过 `CONFIG_*` 环境变量（Docker）自定义行为。数组类 `CONFIG_*` 值用逗号分隔（如 `"china,local"`）；正则类只能写在 `config.json`。
 > 下面按功能分组，**点击各 summary 展开详情**。
 
@@ -276,6 +282,7 @@ docker compose restart          # 重启（不重建）
 | `headless`                  | 在后台运行浏览器                                                                                                                                                                                                          | `false`（可见） | Docker 强制 `true`                    |
 | `browserChannel`            | `chromium`（内置补丁版，推荐）或 `msedge`（系统真实 Edge；⚠️ 实验性：Edge 152 + Playwright 1.6x 访问 rewards.bing.com 会崩溃，见 [playwright#41438](https://github.com/microsoft/playwright/issues/41438)，修复后可重试） | `chromium`      | `CONFIG_BROWSER_CHANNEL`              |
 | `clusters`                  | 并发账户集群数                                                                                                                                                                                                            | `1`             | `CONFIG_CLUSTERS`                     |
+| `sharedAccountQueue` | 多进程共用一个账号队列，同时执行最多 `clusters` 个账号。账号结束后立即补位，跳过 `accountDelay`。 | `false` | `CONFIG_SHARED_ACCOUNT_QUEUE` |
 | `errorDiagnostics`          | 出错时保存诊断信息到 `diagnostics/`                                                                                                                                                                                       | `false`         | `CONFIG_ERROR_DIAGNOSTICS`            |
 | `ensureStreakProtection`    | 确保连击保护已开启                                                                                                                                                                                                        | `true`          | `CONFIG_ENSURE_STREAK_PROTECTION`     |
 | `autoClaimPunchcardRewards` | 自动领取已完成的打卡奖励                                                                                                                                                                                                  | `false`         | `CONFIG_AUTO_CLAIM_PUNCHCARD_REWARDS` |
@@ -526,12 +533,12 @@ npm run clear-sessions -- email user@example.com   # 删除指定账户会话
 npm run clear-sessions -- all           # 删除全部会话
 ```
 
-也可以用 `manual-login` 命令手动登录指定账户：它会打开有界面的浏览器（不走自动登录流程），你手动完成微软登录后，脚本检测到浏览器在 `rewards.bing.com` 停留 5 秒即自动保存会话并关闭浏览器：
+也可以用 `manual-login` 命令手动登录指定账户。完成微软登录后，脚本检测到浏览器在 Rewards 页面停留 5 秒即保存会话。启用 `ACCOUNT_N_OUTLOOK=true` 后，只有桌面端会继续打开邮箱。移动端保存 Rewards 后直接关闭。
 
 ```bash
 npm run manual-login -- --email user@example.com                # 创建/刷新移动端会话
 npm run manual-login -- --email user@example.com --platform desktop   # 仅桌面端会话
-npm run manual-login -- --email user@example.com --platform both      # 桌面+移动依次创建
+npm run manual-login -- --email user@example.com --platform both      # 先移动端，再桌面端
 npm run manual-login -- --email user@example.com --fresh        # 忽略已有 cookie 全新登录
 ```
 
@@ -542,6 +549,70 @@ npm run manual-login -- --email user@example.com --fresh        # 忽略已有 c
     "prewarmDesktopLogin": true
 }
 ```
+
+</details>
+
+<details>
+<summary><b>如何在同一个浏览器打开指定账号的 Rewards 和 Outlook？</b></summary>
+
+如果账号使用个人 Outlook 邮箱，在 `.env` 中对应的账号块里打开开关。以下以编号 3 为例，已有 `ACCOUNT_3_EMAIL` 时只需修改开关。
+
+```ini
+ACCOUNT_3_EMAIL=user@outlook.com
+ACCOUNT_3_OUTLOOK=true
+```
+
+首次添加账号时，可同时创建两端的 Rewards 会话。**Outlook 只在桌面端登录一次。**
+
+```bash
+npm run manual-login -- 3 --platform both
+```
+
+1. 移动端只需登录 Rewards。保存成功后脚本自动切换到桌面端，无需按回车。
+2. 桌面端保存 Rewards 后会在同一窗口打开个人 Outlook。确认收件箱属于该账号，再回到终端按 **回车** 保存邮箱会话并关闭窗口。直接关闭邮箱页可跳过保存，已保存的 Rewards 和旧邮箱会话都会保留。
+3. 以后用一条命令同时打开两个标签页。
+
+```bash
+npm run open-session -- 3
+```
+
+两个命令均可使用编号、`--account 3` 或邮箱。编号直接对应 `ACCOUNT_3_EMAIL`，允许跳号。`manual-login` 省略平台时仍默认移动端，只保存 Rewards。若已登录过移动端，可运行 `npm run manual-login -- 3 --platform desktop` 单独完成桌面端登录。
+
+`open-session` 优先加载桌面端 Rewards 和同一账号的桌面端 Outlook。没有桌面端邮箱记录时，会尝试微软单点登录。指定 `--platform mobile` 或只有移动端 Rewards 会话时，只打开 Rewards。旧的移动端 Outlook 记录会保留，脚本不再读取或更新它们。
+
+开关为 `false` 或未配置时，默认只处理 Rewards。仍可用 `npm run open-session -- 3 --outlook` 在桌面端临时打开 Outlook。单独执行 `open-session` 不会更新邮箱记录。
+
+**日常任务也复用这个开关。** `npm start` 处理开启了 `ACCOUNT_3_OUTLOOK=true` 的账号时，先完成移动端登录。已有桌面 Rewards 会话时，脚本与 `open-session` 一样在同一窗口并行打开 Rewards 和 Outlook。首次登录时等桌面 Rewards 登录完成再打开邮箱。即使当轮没有桌面任务，也会启动桌面端检查邮箱。桌面登录成功且确认收件箱账号与配置一致后，脚本自动更新 `outlook.db` 并关闭邮箱标签页，无需按回车。启用了桌面登录预热时，后续重新打开桌面端不会再次访问邮箱。
+
+邮箱导航最多等待 60 秒，之后收件箱识别最多 20 秒，账号识别最多 15 秒（含等待头像菜单展开的 5 秒）。脚本优先检查当前账号区域和头像属性。无法通过头像确认时，尝试打开“设置 → 帐户”，核对设置面板中唯一的 Outlook.com 帐户卡片，不修改设置。若微软要求交互验证、出现多个 Outlook.com 帐户、账号不符或识别超时，脚本会保留原邮箱会话并继续 Rewards。写入时会回读核对会话和更新时间，校验失败时回滚。可运行 `npm run outlook -- 3 --fresh` 单独补登。代理关闭证书验证时会跳过邮箱访问。
+
+在 Windows 上，启用 Outlook 的账号遇到内置 Chromium 启动错误 `spawn UNKNOWN` 时，会尝试使用已安装的系统 Chrome，并继续使用独立的临时浏览器环境。手动指定 Edge 的配置保持不变。
+
+</details>
+
+<details>
+<summary><b>如何单独保存和打开 Outlook 网页邮箱？</b></summary>
+
+可以指定 `.env` 中的账号编号，也可以直接输入邮箱地址。示例中的 `3` 对应 `ACCOUNT_3_EMAIL`。
+
+```bash
+npm run outlook -- 3                                 # 只打开该账号的桌面端邮箱
+npm run outlook -- 3 --fresh                         # 只补登 Outlook，保留两端 Rewards 会话
+npm run outlook -- user@outlook.com                  # 未配置编号时直接指定邮箱
+```
+
+1. 在脚本打开的浏览器中完成微软登录和必要的验证。脚本不会导入日常浏览器的登录数据。
+2. 确认收件箱属于指定的邮箱，回到终端按 **回车**。看到「Outlook 会话已保存」后可继续使用邮箱或关窗。关窗本身不会写入数据库。
+3. 下次打开时去掉 `--fresh` 即可加载保存的状态。若微软要求重新登录，完成验证后再次按回车保存。
+
+```bash
+npm run outlook -- user@outlook.com --fresh           # 跳过已有登录状态，保存前保留旧记录
+npm run outlook -- user@example.org --work            # 工作或学校邮箱，每次打开都带 --work
+```
+
+个人及工作或学校邮箱均只支持桌面端。若邮箱已在 `.env` 配置，沿用其语言、地区、代理和指纹保存设置。Outlook 命令不会启动 Rewards 任务或切换 Wi-Fi。
+
+会话按邮箱和设备类型分别存储。个人邮箱默认写入 `sessions/outlook.db`，工作或学校邮箱写入 `sessions/outlook-work.db`。目录由 `config.json` 的 `sessionPath` 决定。`clear-sessions` 只管理 Rewards 会话。**数据库含未加密的登录凭据，请勿提交或分享。**
 
 </details>
 

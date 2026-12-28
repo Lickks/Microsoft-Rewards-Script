@@ -109,6 +109,26 @@ export function resolveEmailArgument(args) {
     return email
 }
 
+export function resolveAccountSelector(args) {
+    const [first] = args._
+    const slot = args.account ?? (/^\d+$/.test(first) ? first : undefined)
+    if (slot === undefined) return { email: resolveEmailArgument(args) }
+    if (args.email !== undefined || args._.length !== (args.account === undefined ? 1 : 0)) {
+        throw new Error('请只指定一个账号编号或邮箱。')
+    }
+    if (!/^[1-9]\d*$/.test(slot) || !Number.isSafeInteger(Number(slot))) {
+        throw new Error('账号编号应为 .env 中 ACCOUNT_N_EMAIL 的正整数 N。')
+    }
+    return { slot: Number(slot) }
+}
+
+export function selectAccount(accounts, { slot, email }) {
+    if (slot === undefined) return findAccountByEmail(accounts, email)
+    const account = accounts.find(item => item.slot === slot)
+    if (!account) throw new Error(`.env 未配置 ACCOUNT_${slot}_EMAIL，请检查编号。`)
+    return account
+}
+
 export function loadJsonFile(possiblePaths, required = true) {
     for (const filePath of possiblePaths) {
         if (fs.existsSync(filePath)) {
@@ -211,7 +231,9 @@ export function loadAccountsFromEnv(projectRoot) {
         if (!email) continue
 
         accounts.push({
+            slot: index,
             email,
+            outlook: envBool(`ACCOUNT_${idx}_OUTLOOK`, false),
             password: envStr(`ACCOUNT_${idx}_PASSWORD`) ?? '',
             totpSecret: envStr(`ACCOUNT_${idx}_TOTP_SECRET`),
             recoveryEmail: envStr(`ACCOUNT_${idx}_RECOVERY_EMAIL`) ?? '',
