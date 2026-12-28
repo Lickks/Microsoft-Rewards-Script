@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Rewards 与 Outlook 的 PowerShell 操作指南</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#102c3a;--sub:#405c69;--sea:#006d67;--tint:#e9f6f3;--rule:#d8e3e6;--mono:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace}
+html{scroll-padding-top:24px}body{margin:0;background:#f4f7f8;color:var(--ink);font:15px/1.72 "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif}
+button,input{font:inherit}button,a,input{outline-offset:4px}button{cursor:pointer}a{color:var(--sea);text-decoration:none}a:hover{text-decoration:underline}
+#guide{display:grid;grid-template-columns:220px minmax(0,840px);gap:48px;max-width:1172px;margin:0 auto;padding:42px 32px 64px}
+aside{align-self:start;position:sticky;top:28px}main{min-width:0}
+.brand{display:flex;align-items:center;gap:11px;font-weight:650;font-size:18px}
+.brand span{background:var(--ink);color:white;letter-spacing:-1px;border-radius:8px;font:700 18px/35px var(--mono);width:36px;height:35px;text-align:center}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,3.1vw,36px);line-height:1.27;letter-spacing:-.6px}
+header{margin-bottom:26px}header>p{font-size:16px;margin-top:12px}
+p{color:var(--sub)}strong{color:var(--ink)}code{font-family:var(--mono);font-size:.94em;overflow-wrap:anywhere}p code,td code,li code{background:#eaf0f2;padding:1px 4px;border-radius:4px;color:#163644}
+.control{margin:26px 0 18px;padding:16px 14px;border:1px solid var(--rule);border-radius:12px;background:white}
+.control label, .add-number label{font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:650}
+input{width:86px;min-width:60px;border:1px solid #8cabb4;border-radius:6px;padding:4px 6px 4px 12px;color:#005e59;background:#f6fbfa;font-weight:700;font-size:18px}
+input:invalid{border-color:#b0370b;background:#fff8ed}
+.control p{font-size:13px;margin-top:9px}
+nav{display:grid;gap:5px}nav a{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:14px;padding:8px 10px;border-radius:7px}
+nav a[aria-current="location"],nav a:hover{background:#deeeeb;text-decoration:none;color:#005c56}
+nav a span{font:600 13px var(--mono);color:var(--sea)}
+.print{margin:22px 0 0 10px;padding:0;border:0;background:transparent;color:var(--sub);font-size:14px}
+.print:hover{text-decoration:underline}
+section{margin-top:34px}header+section{margin-top:22px}
+h2{font-size:23px;line-height:1.35;display:flex;align-items:center;gap:12px}
+h2 span{color:var(--sea);font:650 16px var(--mono);padding-right:12px;border-right:1px solid #9dbbbd}
+h2+p{margin-top:7px}article,.help-box{margin-top:14px;padding:19px 22px;background:#fff;border:1px solid var(--rule);border-radius:12px}
+article:first-of-type{margin-top:14px}
+h3{font-size:17px;line-height:1.5}article p,.callout{font-size:14px;margin-top:11px}
+.block{padding:14px 15px;margin-top:12px;background:#132e3e;border-radius:8px;color:#fff;display:flex;align-items:center;gap:16px;justify-content:space-between}
+pre{margin:0;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font-size:14.5px}
+pre code{font:inherit;font-family:var(--mono);color:inherit;display:block}pre .directory{display:block;color:#b2cad5;font-size:13px}
+pre .command{color:#8ef1d7}pre .num{font-weight:700;color:#ffda8b}
+.copy{display:inline-flex;align-items:center;gap:6px;border:1px solid #64828f;background:#213f4f;color:#fff;white-space:nowrap;padding:7px 10px;border-radius:6px;font-size:13px;line-height:1.35;flex-shrink:0}
+.copy:hover{background:#325468}.copy.copied{color:#082e2c;background:#adf1d8;border-color:#adf1d8}.copy:disabled{opacity:.55;cursor:not-allowed}
+.copy svg{width:15px;height:15px}ol{margin:13px 0 0;padding-left:1.65em;font-size:14px;color:var(--sub)}
+li{padding-left:4px;margin-bottom:4px}li::marker{color:var(--sea);font-weight:700}
+.add-number{display:flex;margin-top:12px;gap:12px;align-items:center;flex-wrap:wrap}
+.add-number label{justify-content:flex-start}.add-number small{font-size:13px;color:var(--sea)}
+.callout{color:#84401d;font-weight:650}.config{background:#eff8f6;border:1px solid #c6ddd8;color:#0b534e}.config .copy{background:#fff;color:var(--sea);border:1px solid #88bcb3}.config .copy:hover,.config .copy.copied{background:#cdebe3}
+#all article{border-left:4px solid #c37934}
+.help-box{padding:6px 20px}table{width:100%;border-collapse:collapse;text-align:left;font-size:14px;table-layout:fixed}
+th:first-child{width:37%}td,th{padding:12px 12px 12px 0;vertical-align:top;overflow-wrap:anywhere}td{border-top:1px solid var(--rule);color:var(--sub)}
+footer{font-size:13px;margin-top:22px;padding-top:16px;border-top:1px solid var(--rule)}footer p+p{margin-top:8px}
+#message{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);color:white;background:#13433e;border-radius:7px;max-width:93%;font-size:14px;width:max-content}
+#message:not(:empty){padding:9px 18px}
+@media(max-width:1050px){#guide{grid-template-columns:185px minmax(0,1fr);gap:25px;padding:28px 23px}.block{align-items:start;flex-direction:column;gap:9px}.copy{align-self:end}.control label{flex-wrap:wrap}}
+@media(max-width:790px){#guide{display:block;padding:18px 14px 32px}aside{position:static}.brand,.print{display:none}.control{margin:0 0 10px;padding:11px 14px}.control label{justify-content:flex-start;gap:14px}.control p{margin-top:4px}nav{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:24px}nav a{padding:4px 6px;gap:4px;font-size:13px}article{padding:15px 13px}pre,.block pre .directory{font-size:13px}h2{font-size:21px}.block{padding:12px}.help-box{padding:4px 10px}}
+@media print{@page{margin:15mm}body{background:#fff;color:#111;font-size:10pt}#guide{display:block;padding:0}aside,.copy,.add-number,#message{display:none}h1{font-size:19pt}h2{font-size:14pt;break-after:avoid}h2+p,h3{break-after:avoid}article{break-inside:avoid;padding:8pt 0;border:0;border-top:1px solid #bbb;border-radius:0;margin-top:10pt}section{margin-top:16pt}.block{background:#fff;border:1px solid #bbb;padding:6pt;display:block;break-inside:avoid}pre,.block pre .directory{font-size:9pt}.block pre code,.block pre span{color:#111} #all article{border-left:none}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div id="guide">
+<aside>
+<div class="brand"><span aria-hidden="true">&gt;_</span>PowerShell</div>
+<div class="control">
+<label for="slot">已有账号编号 <input id="slot" type="number" inputmode="numeric" min="1" step="1" required value="8" autocomplete="off"></label>
+<p>更改编号后，命令自动更新。新增账号在第 3 节设置。</p>
+</div>
+<nav aria-label="章节">
+<a href="#desktop"><span>01</span>补登桌面端</a>
+<a href="#open"><span>02</span>日常打开</a>
+<a href="#add"><span>03</span>添加新账号</a>
+<a href="#repair"><span>04</span>查看和更新会话</a>
+<a href="#all"><span>05</span>单个或全部账号的任务</a>
+<a href="#help"><span>06</span>常见提示</a>
+</nav>
+<button id="print" class="print" type="button">打印或另存为 PDF</button>
+</aside>
+<main>
+<header>
+<h1>Rewards 与 Outlook 操作指南</h1>
+<p>新开 PowerShell，复制所需命令，粘贴后按 <strong>Enter</strong>。每条命令都包含切换目录的步骤，选一条运行即可。</p>
+<p>只处理邮箱时，可以<a href="#outlook-open">打开已有 Outlook 会话</a>、<a href="#outlook-login">单独补登 Outlook</a>，或<a href="#outlook-expiry">查看登录有效期说明</a>。</p>
+<noscript>浏览器已禁用脚本。请手动复制完整命令，两行一起复制，并按需修改编号。</noscript>
+</header>
+<section id="desktop">
+<h2><span>01</span>补登桌面端</h2>
+<p>如果移动端 Rewards 已经保存，只需完成这一步。已有桌面端会话可直接用下一节。</p>
+
+<article>
+<h3>登录桌面端并保存邮箱</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run manual-login -- <span class="num" data-number="slot">8</span> --platform desktop</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+<ol><li>在新开的浏览器中登录 Rewards。停留在 Rewards 页面约 5 秒，脚本会先保存 Rewards。</li>
+<li>开启 <code>ACCOUNT_<span class="num" data-number="slot">8</span>_OUTLOOK=true</code> 后，同一窗口会打开 Outlook。已看到正确的收件箱就不用退出重登。</li>
+<li>回到 PowerShell，按一次 <strong>Enter</strong>。看到“Outlook 会话已保存”后，窗口会自动关闭。直接关窗会跳过保存邮箱。</li></ol>
+
+</article>
+</section>
+<section id="open">
+<h2><span>02</span>日常打开</h2>
+<p>打开已保存的会话时无需按回车保存。用完后关闭窗口，或在原终端按 <code>Ctrl+C</code>。</p>
+
+<article>
+<h3>同一个窗口打开 Rewards 和 Outlook</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run open-session -- <span class="num" data-number="slot">8</span></span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>优先使用桌面端。已开启 Outlook 的账号会在两个标签页分别打开 Rewards 和邮箱。若缺少桌面端 Rewards 会话，会退回移动端，只打开 Rewards。此时先补登桌面端。</p>
+
+</article>
+<article>
+<h3>只打开移动端 Rewards</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run open-session -- <span class="num" data-number="slot">8</span> --platform mobile</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>移动端只打开 Rewards。即使以前保存过移动端 Outlook，新版也会忽略那条记录。</p>
+
+</article>
+<article id="outlook-open">
+<h3>只打开个人 Outlook（按编号）</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run outlook -- <span class="num" data-number="slot">8</span></span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+<p>使用 <code>ACCOUNT_<span class="num" data-number="slot">8</span>_EMAIL</code> 对应的桌面端邮箱会话。已进入正确的收件箱时无需登出。如果首次登录或微软要求验证，完成后回到 PowerShell 按 <strong>Enter</strong> 保存。反复跳回登录页时，用<a href="#outlook-login">第 4 节的补登命令</a>。</p>
+</article>
+<article>
+<h3>按邮箱地址打开 Outlook（无需配置编号）</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run outlook -- (Read-Host '请输入完整的 Outlook 邮箱地址')</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>按提示输入完整邮箱地址并回车。要跳过旧会话，可在命令末尾加一个空格和 <code>--fresh</code>。登录后核对邮箱，再回到 PowerShell 按 <strong>Enter</strong> 保存。</p>
+
+</article>
+</section>
+<section id="add">
+<h2><span>03</span>添加新账号</h2>
+<p>先确认新编号未被占用，再设置下方编号。配置示例和本节的登录命令会同步更新。</p>
+<div class="add-number"><label for="extra">新增账号编号 <input id="extra" type="number" inputmode="numeric" min="1" step="1" required value="9" autocomplete="off"></label><small>只影响本节的配置和命令</small></div>
+<article>
+<h3>查看已配置的账号编号</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">Select-String -LiteralPath '.\.env' -Pattern '^\s*ACCOUNT_\d+_EMAIL\s*=' | ForEach-Object { $_.Line }</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>例如 <code>ACCOUNT_8_EMAIL</code> 对应 8 号。输出含完整邮箱，请勿公开截图。</p>
+
+</article>
+<article>
+<h3 id="edit-env">用记事本打开配置文件</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">notepad.exe '.\.env'</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>在记事本中追加下面的配置，把示例邮箱换成自己的地址，按 <code>Ctrl+S</code> 保存。已有同名配置时直接改原行。</p>
+<p class="callout">以下配置只粘贴到 .env 文件中，请勿粘贴到 PowerShell。</p><div class="block config">
+    <pre><code>ACCOUNT_<span class="num" data-number="extra">9</span>_EMAIL=yourname@outlook.com
+ACCOUNT_<span class="num" data-number="extra">9</span>_OUTLOOK=true
+ACCOUNT_<span class="num" data-number="extra">9</span>_GEO_LOCALE=CN
+ACCOUNT_<span class="num" data-number="extra">9</span>_LANG_CODE=zh-CN
+ACCOUNT_<span class="num" data-number="extra">9</span>_SAVE_FINGERPRINT_MOBILE=true
+ACCOUNT_<span class="num" data-number="extra">9</span>_SAVE_FINGERPRINT_DESKTOP=true</code></pre>
+    <button type="button" class="copy" data-type="ini" data-label="复制配置" data-copy-for="extra"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制配置</span></button>
+</div>
+<p>不需要联动邮箱时，把 <code>ACCOUNT_<span class="num" data-number="extra">9</span>_OUTLOOK</code> 改为 <code>false</code>。本机 Wi-Fi 第 2 组覆盖 7–12 号。请确认每个新增账号只属于一个分组。</p>
+</article>
+<article>
+<h3>首次登录 <span class="num" data-number="extra">9</span> 号的移动端和桌面端</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run manual-login -- <span class="num" data-number="extra">9</span> --platform both</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="extra"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>先登录移动端 Rewards。脚本自动保存后会切换到桌面端。登录桌面端 Rewards 后，若开启了 Outlook，在收件箱核对邮箱，再回终端按一次回车。</p>
+
+</article>
+<article>
+<h3>以后直接打开 <span class="num" data-number="extra">9</span> 号</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run open-session -- <span class="num" data-number="extra">9</span></span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="extra"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+</article>
+</section>
+<section id="repair">
+<h2><span>04</span>查看和更新会话</h2>
+<p>只有需要重新验证时才使用登录命令。密码和验证码只在微软登录页面输入。</p>
+
+<article id="outlook-login">
+<h3>仅补登 Outlook（桌面端）</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run outlook -- <span class="num" data-number="slot">8</span> --fresh</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+<p><code>--fresh</code> 会跳过该邮箱的旧登录状态。此命令只打开桌面端 Outlook，不会改动移动端或桌面端的 Rewards 会话。</p>
+<ol><li>在新窗口登录 <code>ACCOUNT_<span class="num" data-number="slot">8</span>_EMAIL</code> 对应的邮箱，完成微软要求的验证。</li>
+<li>确认收件箱地址正确，回到 PowerShell 按 <strong>Enter</strong>。看到“Outlook 会话已保存”后可以继续使用或关窗。</li></ol>
+<p>按回车前直接关窗会保留旧记录。若只想检查当前登录状态，用<a href="#outlook-open">第 2 节不带 <code>--fresh</code> 的命令</a>。</p>
+</article>
+<article>
+<h3>查看已保存的 Rewards 会话</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run clear-sessions -- list</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>保留末尾的 <code>list</code>，这条命令只查看记录。<code>desktop</code> 是桌面端，<code>mobile</code> 是移动端。列表不含单独保存的 Outlook 会话。</p>
+
+</article>
+<article>
+<h3>仅补登移动端 Rewards</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run manual-login -- <span class="num" data-number="slot">8</span> --platform mobile</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>适用于移动端会话缺失或过期。保存后自动关窗，不会提示登录 Outlook。</p>
+
+</article>
+<article>
+<h3>重新登录两端 Rewards</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run manual-login -- <span class="num" data-number="slot">8</span> --platform both</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>按移动端、桌面端的顺序登录。Outlook 只在桌面端出现一次，并且需要账号开关已开启。</p>
+
+</article>
+<article>
+<h3>桌面端反复跳回登录页时，跳过旧会话重登</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run manual-login -- <span class="num" data-number="slot">8</span> --platform desktop --fresh</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p><code>--fresh</code> 在本次登录时跳过旧会话，保留已启用的设备指纹。保存后更新桌面端记录，移动端不受影响。</p>
+
+</article>
+</section>
+<section id="all">
+<h2><span>05</span>运行单个或全部账号的日常任务</h2>
+<p>运行任务时，脚本可能按账号分组切换电脑的 Wi-Fi。只想看邮箱或积分时，请使用第 2 节的“日常打开”。</p>
+<article id="start-one">
+<h3>只运行一个账号的任务</h3>
+<p>在“已有账号编号”中填写目标编号，再复制下方命令。默认运行 8 号账号。</p>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd run start:one -- <span class="num" data-number="slot">8</span></span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令" data-copy-for="slot"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+<p>仅运行指定账号一轮。已开启 Outlook 的账号会检查邮箱。单账号命令忽略 <code>RUN_EXTRA_ROUNDS</code> 和当天完成标记，也不会更新全部账号的完成标记。</p>
+</article>
+
+<article id="rounds">
+<h3>全部账号跑完后再执行几轮</h3>
+<p>用<a href="#edit-env">第 3 节的记事本命令</a>打开 <code>.env</code>，修改文件顶部的 <code>RUN_EXTRA_ROUNDS=0</code>，按 <strong>Ctrl+S</strong> 保存。下次启动时生效，之后每次启动都会沿用这个值。</p>
+<table><thead><tr><th>写入 <code>.env</code> 的配置</th><th>每个账号共执行</th><th>8 个账号共执行</th></tr></thead><tbody>
+<tr><td><code>RUN_EXTRA_ROUNDS=0</code></td><td>1 次</td><td>8 次</td></tr>
+<tr><td><code>RUN_EXTRA_ROUNDS=1</code></td><td>2 次</td><td>16 次</td></tr>
+<tr><td><code>RUN_EXTRA_ROUNDS=2</code></td><td>3 次</td><td>24 次</td></tr>
+</tbody></table>
+<p>每轮先跑 1～6 号，再跑 7～8 号。等两组都结束，再从第一组开始下一轮。开启 Outlook 的账号每轮检查一次邮箱。单个账号失败不会取消后续轮次，最后统一汇总。</p>
+</article>
+<article>
+<h3>启动所有账号的任务</h3>
+<div class="block">
+    <pre><code><span class="directory">Set-Location 'E:\code\rewards\Microsoft-Rewards-Script' -ErrorAction Stop; </span><span class="command">npm.cmd start</span></code></pre>
+    <button type="button" class="copy" data-type="ps" data-label="复制命令"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 5V4a2 2 0 0 0-2-2h-6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2H5"/></svg><span>复制命令</span></button>
+</div>
+
+<p>修改过 <code>.env</code> 需先保存。对开启 <code>ACCOUNT_<span class="num" data-number="slot">8</span>_OUTLOOK=true</code> 的账号，脚本会在每轮任务前登录桌面端 Rewards，并在同一窗口打开一次 Outlook。确认收件箱和邮箱地址后，<strong>自动更新会话并关闭邮箱标签页，无需按回车</strong>。未开启的账号照常运行。</p>
+<p>即使本轮没有桌面任务，开启开关的账号也会启动桌面端检查邮箱。若需要验证、账号不符或邮箱验证超时，脚本会保留原邮箱记录并继续 Rewards。需要手动补登时用<a href="#outlook-login">第 4 节的命令</a>。</p>
+
+</article>
+</section>
+<section id="help">
+<h2><span>06</span>常见提示</h2>
+<article id="outlook-expiry">
+<h3>多久不打开 Outlook 网页版会失效？</h3>
+<p><strong>微软没有给出个人 Outlook.com 网页会话闲置多少天就会失效的固定期限。</strong>根据<a href="https://support.microsoft.com/zh-cn/accounts-billing/manage/how-to-sign-in-to-hotmail" target="_blank" rel="noopener noreferrer">微软的个人账户登录说明</a>，普通浏览器默认保持登录，主动退出或使用隐私浏览除外。换设备或地点时，微软可能要求再次验证。</p>
+<p><strong>本机保存的会话</strong>不会按闲置天数自动删除，但 Cookie 可能过期。<a href="#all">第 5 节的日常任务</a>会在确认邮箱登录成功后自动更新 <code>sessions\outlook.db</code>。<code>open-session</code> 只打开已保存的会话。单独用 <a href="#outlook-open"><code>outlook</code> 命令</a>登录时，仍需回到 PowerShell 按 <strong>Enter</strong> 保存。</p>
+<p>根据 <a href="https://www.microsoft.com/zh-cn/servicesagreement" target="_blank" rel="noopener noreferrer">Microsoft 服务协议第 4.a.ii 节</a>，<strong>一年内至少要登录一次 Outlook.com 收件箱</strong>。只使用 Rewards 不能代替登录邮箱。若连续一年未登录，<a href="https://support.microsoft.com/zh-cn/outlook/email-is-missing-from-your-outlook-com-inbox" target="_blank" rel="noopener noreferrer">微软会关闭邮箱并删除邮件</a>。这条规则针对邮箱活跃度，网页登录仍可能提前失效。</p>
+</article>
+<div class="help-box">
+<table><thead><tr><th>看到的提示</th><th>如何处理</th></tr></thead><tbody>
+<tr><td><code>Existing cookies: 0</code></td><td>本次没有加载 Cookie。首次登录或使用 <code>--fresh</code> 时都可能看到这条提示，旧记录仍会保留到新会话保存成功。</td></tr>
+<tr><td><code>Complete the Microsoft sign-in manually</code></td><td>切到脚本打开的浏览器完成微软登录。</td></tr>
+<tr><td><code>Outlook 会话已保存</code></td><td>邮箱状态已写入本机。<code>manual-login</code> 会自动关窗，单独运行 <code>outlook</code> 时可继续使用或自行关窗。</td></tr>
+<tr><td><code>桌面端 Outlook 会话已更新</code></td><td>第 5 节的日常任务已自动保存邮箱，接下来会关闭邮箱标签页并继续运行。</td></tr>
+<tr><td><code>内置 Chromium 无法启动，改用系统 Chrome</code></td><td>开启 Outlook 的账号在 Windows 上启用了备用浏览器。仍使用独立的临时环境，不会读取日常 Chrome 的登录状态。</td></tr>
+<tr><td>只显示 Rewards</td><td>确认 <code>ACCOUNT_<span class="num" data-number="slot">8</span>_OUTLOOK=true</code>，再用第 1 节的命令补登桌面端。</td></tr>
+<tr><td>网络中断</td><td>登录窗口仍在时按 <code>F5</code> 刷新。若已关闭，重新运行对应平台的登录命令。</td></tr>
+</tbody></table>
+</div>
+</section>
+<footer>
+<p>离线文档只复制文字，不会读取你的账号或自动执行命令。每条命令均使用本机路径，项目迁移后请相应修改路径。调用 <code>npm.cmd</code> 无需修改 PowerShell 的执行策略。</p>
+<p><strong>请妥善保管本机文件。</strong> <code>.env</code> 包含账号配置，<code>sessions\sessions.db</code> 和 <code>sessions\outlook.db</code> 可能含有效登录信息。请勿分享这些文件。</p>
+</footer>
+</main>
+</div>
+<div id="message" role="status" aria-live="polite"></div>
+<script>
+const byId=id=>document.getElementById(id)
+const message=byId('message')
+let hideTimer
+function status(text){
+    clearTimeout(hideTimer)
+    message.textContent=text
+    hideTimer=setTimeout(()=>message.textContent='',2600)
+}
+function bindNumber(input,scope){
+    const valid=()=>/^[1-9][0-9]*$/.test(input.value)&&Number.isSafeInteger(Number(input.value))
+    function update(){
+        const ok=valid()
+        input.setAttribute('aria-invalid',String(!ok))
+        for (const field of document.querySelectorAll('[data-number="'+scope+'"]')){
+            field.textContent=ok?input.value:'?'
+        }
+        for (const btn of document.querySelectorAll('[data-copy-for="'+scope+'"]'))btn.disabled=!ok
+    }
+    input.addEventListener('input',update)
+    input.addEventListener('change',()=>{
+        if(!valid()){input.value=input.defaultValue; status('请输入正整数，已恢复示例编号。')}
+        update()
+    })
+    update()
+}
+bindNumber(byId('slot'),'slot')
+bindNumber(byId('extra'),'extra')
+document.querySelectorAll('.copy').forEach(button=>button.addEventListener('click',async ()=>{
+    const code=button.parentElement.querySelector('code')
+    const value=code.textContent
+    const label=button.querySelector('span')
+    let copied=false
+    try{await navigator.clipboard.writeText(value);copied=true}catch{
+        const range=document.createRange()
+        range.selectNodeContents(code)
+        const selection=window.getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+        try{copied=document.execCommand('copy')}catch{}
+        if(copied)selection.removeAllRanges()
+    }
+    if(!copied){status('已选中文字，请按 Ctrl+C 复制。');return}
+    button.classList.add('copied')
+    label.textContent='已复制'
+    status(button.dataset.type==='ini'?'已复制配置，请粘贴到记事本中的 .env 文件。':'已复制整行命令，请粘贴到 PowerShell。')
+    clearTimeout(button.resetTimer)
+    button.resetTimer=setTimeout(()=>{label.textContent=button.dataset.label;button.classList.remove('copied')},1600)
+}))
+const links=Array.from(document.querySelectorAll('nav a'))
+function highlight(){
+    const current=links.filter(link=>byId(link.hash.slice(1)).getBoundingClientRect().top<120).pop()||links[0]
+    for(const link of links){
+        if(link===current)link.setAttribute('aria-current','location')
+        else link.removeAttribute('aria-current')
+    }
+}
+window.addEventListener('scroll',highlight,{passive:true})
+highlight()
+byId('print').addEventListener('click',()=>window.print())
+</script>
+</body>
+</html>
