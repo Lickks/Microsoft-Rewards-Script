@@ -62,6 +62,22 @@ const SLEEP_EXPIRY_SLACK_MS = 2 * 60 * 1000
 // having actually completed.
 const AUTO_CLOSE_GRACE_MS = 15 * 1000
 
+// RUN-END reports elapsed minutes rounded to one decimal. Use that to locate
+// the start of a summary that arrived after the dashboard closed the run.
+const RUN_SUMMARY_START_TOLERANCE_MS = 15_000
+const RUN_SUMMARY_MAX_DELAY_MS = 5 * 60_000
+
+function matchesRunSummary(run, summary) {
+    const delay = Date.parse(summary.endTs) - Date.parse(run.endTs)
+    const runtime = Date.parse(summary.endTs) - Date.parse(run.startTs)
+    return (
+        delay >= 0 &&
+        delay <= RUN_SUMMARY_MAX_DELAY_MS &&
+        summary.runtimeMin > 0 &&
+        Math.abs(runtime - summary.runtimeMin * 60_000) <= RUN_SUMMARY_START_TOLERANCE_MS
+    )
+}
+
 // No legitimate run takes more than a couple minutes to log its very first
 // ACCOUNT-START - the app logs it within ~1s of RUN-START in every observed
 // case. accountDelay/manual-login waits only explain a SUBSEQUENT account
@@ -469,13 +485,56 @@ class Store {
                 INSERT INTO runs (${serverColumn}id, status, end_ts, accounts_processed, total_gained, old_total, new_total, runtime_min, outcome)
                 VALUES (${serverValue}?, 'done', ?, ?, ?, ?, ?, ?, ?)
             `),
+            latestStartedRun: prepare(`
+                SELECT id, status, start_ts AS startTs, end_ts AS endTs, points_derived AS pointsDerived
+                FROM runs WHERE ${filter} AND start_ts <= ? ORDER BY start_ts DESC LIMIT 1
+            `),
+            // Reconcile historical duplicates before paging. An orphan summary
+            // must match the preceding run's timeline and recorded totals.
             recentRuns: prepare(`
-                SELECT id, status, start_ts as startTs, end_ts as endTs, version,
-                       total_accounts as totalAccounts, clusters,
-                       accounts_processed as accountsProcessed, total_gained as totalGained,
-                       old_total as oldTotal, new_total as newTotal, runtime_min as runtimeMin,
-                       exit_code as exitCode, exit_signal as exitSignal, outcome
-                FROM runs WHERE ${filter} ORDER BY COALESCE(start_ts, end_ts) DESC LIMIT ? OFFSET ?
+                WITH scoped_runs AS NOT MATERIALIZED (SELECT * FROM runs WHERE ${filter}),
+                summaries AS (
+                    SELECT orphan.*, (
+                        SELECT id FROM scoped_runs
+                        WHERE start_ts <= orphan.end_ts ORDER BY start_ts DESC LIMIT 1
+                    ) AS started_id
+                    FROM scoped_runs AS orphan
+                    WHERE orphan.start_ts IS NULL AND orphan.status = 'done'
+                ),
+                matches AS (
+                    SELECT summary.*,
+                           ROW_NUMBER() OVER (PARTITION BY started.id ORDER BY summary.end_ts DESC) AS priority
+                    FROM summaries AS summary
+                    JOIN scoped_runs AS started ON started.id = summary.started_id
+                    WHERE started.status = 'done'
+                      AND summary.accounts_processed = started.accounts_processed
+                      AND summary.total_gained IS started.total_gained
+                      AND summary.old_total = started.old_total
+                      AND summary.new_total = started.new_total
+                      AND summary.runtime_min > 0
+                      AND summary.end_ts >= started.end_ts
+                      AND (julianday(summary.end_ts) - julianday(started.end_ts)) * 86400000 <= ${RUN_SUMMARY_MAX_DELAY_MS}
+                      AND ABS((julianday(summary.end_ts) - julianday(started.start_ts)) * 86400000
+                              - summary.runtime_min * 60000) <= ${RUN_SUMMARY_START_TOLERANCE_MS}
+                )
+                SELECT run.id, run.status, run.start_ts AS startTs, COALESCE(summary.end_ts, run.end_ts) AS endTs,
+                       run.version, run.total_accounts AS totalAccounts, run.clusters,
+                       run.accounts_processed AS accountsProcessed, run.total_gained AS totalGained,
+                       run.old_total AS oldTotal, run.new_total AS newTotal,
+                       COALESCE(summary.runtime_min, run.runtime_min) AS runtimeMin,
+                       COALESCE(summary.exit_code, run.exit_code) AS exitCode,
+                       COALESCE(summary.exit_signal, run.exit_signal) AS exitSignal,
+                       COALESCE(summary.outcome, run.outcome) AS outcome
+                FROM scoped_runs AS run
+                LEFT JOIN matches AS summary ON summary.started_id = run.id AND summary.priority = 1
+                WHERE NOT EXISTS (SELECT 1 FROM matches WHERE id = run.id)
+                ORDER BY COALESCE(run.start_ts, run.end_ts) DESC LIMIT ? OFFSET ?
+            `),
+            updateRunSummary: prepare(`
+                UPDATE runs SET end_ts = ?, accounts_processed = ?, total_gained = ?,
+                    old_total = ?, new_total = ?, runtime_min = ?, points_derived = 0,
+                    outcome = COALESCE(?, outcome)
+                WHERE ${filter} AND id = ?
             `),
             // The single terminal-state writer for a 'running' row. RUN-END passes
             // the bot's own totals; every other path (crash/stop/interrupt/
@@ -1100,17 +1159,36 @@ class Store {
                     this._finalizeOrphanAccounts(running.startTs, 'done', event.ts)
                     this._recentRunEnd = { id: running.id, ts: event.ts, status: 'done' }
                 } else {
-                    this.stmts.insertOrphanRunEnd.run(
-                        event.ts,
-                        event.ts,
-                        event.accountsProcessed,
-                        event.totalGained,
-                        event.oldTotal,
-                        event.newTotal,
-                        event.runtimeMin,
-                        event.terminalStatus
-                    )
-                    this._recentRunEnd = { id: event.ts, ts: event.ts, status: 'done' }
+                    const closed = this.stmts.latestStartedRun.get(event.ts)
+                    if (
+                        closed?.status === 'done' &&
+                        closed.pointsDerived &&
+                        matchesRunSummary(closed, { endTs: event.ts, runtimeMin: event.runtimeMin })
+                    ) {
+                        this.stmts.updateRunSummary.run(
+                            event.ts,
+                            event.accountsProcessed,
+                            event.totalGained,
+                            event.oldTotal,
+                            event.newTotal,
+                            event.runtimeMin,
+                            event.terminalStatus,
+                            closed.id
+                        )
+                        this._recentRunEnd = { id: closed.id, ts: event.ts, status: 'done' }
+                    } else {
+                        this.stmts.insertOrphanRunEnd.run(
+                            event.ts,
+                            event.ts,
+                            event.accountsProcessed,
+                            event.totalGained,
+                            event.oldTotal,
+                            event.newTotal,
+                            event.runtimeMin,
+                            event.terminalStatus
+                        )
+                        this._recentRunEnd = { id: event.ts, ts: event.ts, status: 'done' }
+                    }
                 }
                 this._resetCompletionEvidence()
                 this._pushActivity(event)
