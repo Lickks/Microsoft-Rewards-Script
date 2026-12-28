@@ -193,11 +193,19 @@ class Scheduler {
                     const body = this.config.excludedAccountIndexes.length
                         ? { excludedAccountIndexes: this.config.excludedAccountIndexes }
                         : {}
-                    await this.client.post('/start', body)
-                    this.lastResult = recovered ? 'started after dashboard restart' : 'started'
+                    const result = await this.client.post('/start', body)
+                    const skipNote = result?.skippedAccountsNote
+                    const started = recovered ? 'started after dashboard restart' : 'started'
+                    this.lastResult = skipNote
+                        ? `${recovered ? '面板重启后已补跑' : '已开始运行'} · ${skipNote}`
+                        : started
                     this.log(
                         'info',
-                        recovered ? 'Missed scheduled run started after dashboard restart.' : 'Scheduled run started.'
+                        skipNote
+                            ? this.lastResult
+                            : recovered
+                              ? 'Missed scheduled run started after dashboard restart.'
+                              : 'Scheduled run started.'
                     )
                 } catch (e) {
                     const transient = !e.statusCode || e.statusCode >= 500

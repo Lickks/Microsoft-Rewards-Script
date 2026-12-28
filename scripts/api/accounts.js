@@ -132,6 +132,58 @@ export function buildExcludedAccountsEnv(excludedAccountIndexes, sourceEnv = pro
     }
 }
 
+const LOGIN_SKIP_REASONS = {
+    pending: '等待登录核验',
+    queued: '排队等待核验',
+    checking: '正在核验登录',
+    needsLogin: '需要登录',
+    waiting: '等待 AI 登录',
+    blocked: '登录核验受阻，请查看账号状态'
+}
+
+export function selectRunAccounts(body, loginPreparation = null, sourceEnv = process.env) {
+    if (body.accountIndex != null && body.excludedAccountIndexes != null) {
+        throw Object.assign(new Error('`accountIndex` and `excludedAccountIndexes` cannot be used together.'), {
+            code: 'BAD_REQUEST'
+        })
+    }
+    let selection
+    if (body.accountIndex != null) {
+        const { env, account } = buildSingleAccountEnv(body.accountIndex, sourceEnv)
+        selection = { env, selectedAccount: account, excludedAccounts: [], includedAccounts: [account] }
+    } else if (body.excludedAccountIndexes != null) {
+        selection = { ...buildExcludedAccountsEnv(body.excludedAccountIndexes, sourceEnv), selectedAccount: null }
+    } else {
+        selection = { selectedAccount: null, excludedAccounts: [], includedAccounts: loadAccounts(sourceEnv) }
+    }
+    if (!loginPreparation) return selection
+
+    const revision = loginPreparation.configRevision()
+    const skippedAccounts = selection.includedAccounts.flatMap(({ index }) => {
+        const { state } = loginPreparation.status(index, revision)
+        return state === 'ready' ? [] : [{ index, state, reason: LOGIN_SKIP_REASONS[state] || '登录尚未就绪' }]
+    })
+    if (!skippedAccounts.length && selection.includedAccounts.length) return selection
+
+    const details = skippedAccounts.map(({ index, reason }) => `ACCOUNT_${index}：${reason}`).join('、')
+    if (skippedAccounts.length === selection.includedAccounts.length) {
+        const message = details ? `没有已就绪的账号可以运行（${details}）。` : '没有配置可运行的账号。'
+        throw Object.assign(new Error(message), { code: 'LOGIN_NOT_READY' })
+    }
+
+    const { env, includedAccounts } = buildExcludedAccountsEnv(
+        [...selection.excludedAccounts, ...skippedAccounts].map(({ index }) => index),
+        sourceEnv
+    )
+    return {
+        ...selection,
+        env,
+        includedAccounts,
+        skippedAccounts,
+        skippedAccountsNote: `跳过 ${skippedAccounts.length} 个未就绪账号（${details}）`
+    }
+}
+
 export function mergeAccountStats(accounts, runs) {
     // Index history results by email.
     const byEmail = new Map()

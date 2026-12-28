@@ -166,8 +166,7 @@ export class ProcessManager extends EventEmitter {
             await this.stop({ force: Boolean(overrides.force) }).catch(() => {})
         }
         await new Promise(r => setTimeout(r, 300))
-        beforeStart?.()
-        return this.start(overrides)
+        return this.start(beforeStart?.() ?? overrides)
     }
 
     getStatus() {

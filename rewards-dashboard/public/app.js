@@ -406,8 +406,10 @@ async function control(action, body, { confirm: confirmMsg, success } = {}) {
     }
     if (confirmMsg && !window.confirm(`${confirmMsg}\n\n服务器：${name}`)) return
     try {
-        await api.control(action, body || {})
-        U.toast(success || '已发送请求。', 'success')
+        const result = await api.control(action, body || {})
+        const message = success || '已发送请求。'
+        const skipNote = result?.skippedAccountsNote
+        U.toast(skipNote ? `${message} ${skipNote}` : message, skipNote ? 'warn' : 'success')
     } catch (e) {
         U.toast(e.message, e.status === 409 ? 'warn' : 'error')
     }

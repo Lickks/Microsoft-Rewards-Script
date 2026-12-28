@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { ProcessManager } from './processManager.js'
 import { LoginPreparation } from './loginPreparation.js'
-import { buildExcludedAccountsEnv, buildSingleAccountEnv, loadAccounts, mergeAccountStats } from './accounts.js'
+import { loadAccounts, mergeAccountStats, selectRunAccounts } from './accounts.js'
 import {
     BROWSER_CHANNELS,
     validateConfig,
@@ -130,22 +130,6 @@ const loginPreparation = PREPARED_LOGIN
           refreshLoginPreparation
       )
     : null
-
-function selectRunAccounts(body) {
-    if (body.accountIndex != null && body.excludedAccountIndexes != null) {
-        throw Object.assign(new Error('`accountIndex` and `excludedAccountIndexes` cannot be used together.'), {
-            code: 'BAD_REQUEST'
-        })
-    }
-    if (body.accountIndex != null) {
-        const { env, account } = buildSingleAccountEnv(body.accountIndex)
-        return { env, selectedAccount: account, excludedAccounts: [], includedAccounts: [account] }
-    }
-    if (body.excludedAccountIndexes != null) {
-        return { ...buildExcludedAccountsEnv(body.excludedAccountIndexes), selectedAccount: null }
-    }
-    return { selectedAccount: null, excludedAccounts: [], includedAccounts: loadAccounts() }
-}
 
 const RUN_HISTORY = integerSetting('API_RUN_HISTORY', envStr('API_RUN_HISTORY'), 20)
 const DIAG_DIR = envStr('API_DIAGNOSTICS_DIR') ?? path.join(projectRoot, 'diagnostics')
@@ -776,19 +760,24 @@ const requestHandler = async (req, res) => {
                     error: 'Per-request env overrides are disabled. Set API_ALLOW_ENV_OVERRIDES=true to enable.'
                 })
             }
-            const { env, selectedAccount, excludedAccounts, includedAccounts } = selectRunAccounts(body)
-            const overrides = {
+            let selection = selectRunAccounts(body, loginPreparation)
+            const overrides = ({ env }) => ({
                 args: body.args,
-                env: env ? { ...body.env, ...env } : body.env,
-                ...(restart ? { force: readForce(body) } : {})
-            }
-            const assertReady = () => loginPreparation?.assertReady(includedAccounts)
-            assertReady()
-            const info = restart ? await pm.restart(overrides, assertReady) : pm.start(overrides)
+                env: env ? { ...body.env, ...env } : body.env
+            })
+            const info = restart
+                ? await pm.restart({ ...overrides(selection), force: readForce(body) }, () => {
+                      selection = selectRunAccounts(body, loginPreparation)
+                      return overrides(selection)
+                  })
+                : pm.start(overrides(selection))
+            const { selectedAccount, excludedAccounts, skippedAccounts, skippedAccountsNote } = selection
             return sendJson(res, 202, {
                 [restart ? 'restarted' : 'started']: true,
                 selectedAccount,
                 excludedAccounts,
+                skippedAccounts,
+                skippedAccountsNote,
                 ...info
             })
         }

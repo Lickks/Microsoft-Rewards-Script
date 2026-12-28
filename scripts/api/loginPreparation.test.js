@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
+import { selectRunAccounts } from './accounts.js'
 import { LoginPreparation, openRewardsVerificationPage } from './loginPreparation.js'
 
 test('reports Rewards verification navigation failures without revealing the login URL', async () => {
@@ -33,6 +34,8 @@ const accounts = [2, 5, 8, 11].map(index => ({
 }))
 
 const createBot = () => ({ verifyLoginHttp: async () => {}, needsDesktopLogin: () => true })
+const accountEnv = indexes =>
+    Object.fromEntries(indexes.map(index => [`ACCOUNT_${index}_EMAIL`, `account-${index}@example.invalid`]))
 
 test('checks three accounts concurrently and accepts the ready subset despite an AI login waiting', async () => {
     let revision = 'old'
@@ -70,15 +73,61 @@ test('checks three accounts concurrently and accepts the ready subset despite an
         assert.deepEqual(reached, [2, 5, 8, 11])
         assert.equal(preparation.status(2).state, 'needsLogin')
         assert.equal(preparation.status(11).state, 'ready')
-        assert.throws(() => preparation.assertReady(accounts), { code: 'LOGIN_NOT_READY' })
-        preparation.assertReady(accounts.slice(1))
+        const selection = selectRunAccounts({}, preparation, accountEnv([2, 5, 8, 11]))
+        assert.deepEqual(
+            selection.includedAccounts.map(account => account.index),
+            [5, 8, 11]
+        )
+        assert.deepEqual(
+            selection.skippedAccounts.map(account => account.index),
+            [2]
+        )
     } finally {
         ai.resolve()
         await aiFinished.promise
     }
-    preparation.assertReady(accounts)
+    assert.equal(selectRunAccounts({}, preparation, accountEnv([2, 5, 8, 11])).skippedAccounts, undefined)
     revision = 'new'
-    assert.throws(() => preparation.assertReady(accounts), { code: 'LOGIN_NOT_READY' })
+    assert.throws(() => selectRunAccounts({}, preparation, accountEnv([2, 5, 8, 11])), { code: 'LOGIN_NOT_READY' })
+})
+
+test('starts five ready accounts and reports the skipped account using its original slot', () => {
+    const sourceEnv = { ...accountEnv([1, 2, 3, 4, 5, 6]), ACCOUNT_6_GEO_LOCALE: 'auto' }
+    const preparation = new LoginPreparation(() => 'current')
+    preparation.revision = 'current'
+    for (const index of [1, 2, 4, 5, 6]) preparation.accounts.set(index, { state: 'ready' })
+    preparation.accounts.set(3, { state: 'needsLogin' })
+
+    const selection = selectRunAccounts({}, preparation, sourceEnv)
+    assert.deepEqual(
+        selection.includedAccounts.map(account => account.index),
+        [1, 2, 4, 5, 6]
+    )
+    assert.deepEqual(selection.skippedAccounts, [{ index: 3, state: 'needsLogin', reason: '需要登录' }])
+    assert.match(selection.skippedAccountsNote, /ACCOUNT_3：需要登录/)
+    assert.equal(selection.env.ACCOUNT_3_EMAIL, sourceEnv.ACCOUNT_4_EMAIL)
+    assert.equal(selection.env.ACCOUNT_5_EMAIL, sourceEnv.ACCOUNT_6_EMAIL)
+    assert.equal(selection.env.ACCOUNT_5_GEO_LOCALE, 'auto')
+    assert.equal(selection.env.ACCOUNT_6_EMAIL, '')
+
+    const excluded = selectRunAccounts({ excludedAccountIndexes: [1, 6] }, preparation, sourceEnv)
+    assert.deepEqual(
+        excluded.excludedAccounts.map(account => account.index),
+        [1, 6]
+    )
+    assert.deepEqual(
+        excluded.includedAccounts.map(account => account.index),
+        [2, 4, 5]
+    )
+    assert.throws(() => selectRunAccounts({ accountIndex: 3 }, preparation, sourceEnv), { code: 'LOGIN_NOT_READY' })
+    assert.throws(() => selectRunAccounts({ excludedAccountIndexes: [1, 2, 4, 5, 6] }, preparation, sourceEnv), {
+        code: 'LOGIN_NOT_READY'
+    })
+    assert.equal(
+        selectRunAccounts({ accountIndex: 4 }, preparation, sourceEnv).env.ACCOUNT_1_EMAIL,
+        sourceEnv.ACCOUNT_4_EMAIL
+    )
+    assert.equal(selectRunAccounts({}, null, sourceEnv).includedAccounts.length, 6)
 })
 
 test('classifies network errors without sending a saved session to AI login', async () => {
@@ -97,7 +146,7 @@ test('classifies network errors without sending a saved session to AI login', as
     assert.deepEqual(preparation.status(2).network, { http: 'failed' })
     assert.equal(preparation.status(2).state, 'blocked')
     assert.equal(preparation.status(2).hasStoredSession, true)
-    assert.throws(() => preparation.assertReady([accounts[0]]), { code: 'LOGIN_NOT_READY' })
+    assert.throws(() => selectRunAccounts({}, preparation, accountEnv([2])), { code: 'LOGIN_NOT_READY' })
 })
 
 test('explicit re-login opens only the selected platform even with an existing session', async () => {

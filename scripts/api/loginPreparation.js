@@ -89,14 +89,6 @@ export class LoginPreparation {
         return this.accounts.get(index) ?? { state: 'pending' }
     }
 
-    assertReady(accounts) {
-        const revision = this.configRevision()
-        const pending = accounts.filter(account => this.status(account.index, revision).state !== 'ready')
-        if (pending.length) {
-            throw failure('LOGIN_NOT_READY', `${pending.length} 个选中账号尚未就绪，请查看账号页的会话状态。`)
-        }
-    }
-
     invalidate(email) {
         for (const account of loadAccounts()) {
             if (account.email.toLowerCase() === email.toLowerCase()) {

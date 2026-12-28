@@ -131,6 +131,9 @@ if (status !== 202) {
 }
 
 console.log('[trigger] Run started. Waiting for completion…')
+const skippedAccountsNote = body?.skippedAccountsNote
+if (skippedAccountsNote) console.log(`[trigger] ${skippedAccountsNote}`)
+const skipDetails = skippedAccountsNote ? ` · ${skippedAccountsNote}` : ''
 
 // Poll /status until the run finishes or the timeout is reached.
 const deadline = Date.now() + TIMEOUT_MS
@@ -142,11 +145,11 @@ while (Date.now() < deadline) {
             const exit = s.lastExit
             if (exit?.code === 0 && !exit?.signal && !exit?.error) {
                 console.log('[trigger] Run completed successfully.')
-                recordResult('completed')
+                recordResult(skipDetails ? `脚本已结束，请查看运行记录${skipDetails}` : 'completed')
                 process.exit(0)
             }
             console.error('[trigger] Run failed:', JSON.stringify(exit ?? { error: 'No exit status returned' }))
-            recordResult('failed: 脚本运行中止，请查看运行记录。')
+            recordResult(`failed: 脚本运行中止，请查看运行记录。${skipDetails}`)
             process.exit(1)
         }
     } catch {
@@ -155,7 +158,7 @@ while (Date.now() < deadline) {
 }
 
 console.error(`[trigger] Timed out after ${configuredTimeoutHours}h waiting for run to finish.`)
-recordResult(`failed: 脚本运行超过 ${configuredTimeoutHours} 小时。`)
+recordResult(`failed: 脚本运行超过 ${configuredTimeoutHours} 小时。${skipDetails}`)
 try {
     await request('POST', '/stop', { force: true })
     console.error('[trigger] Requested a forced stop for the timed-out run.')

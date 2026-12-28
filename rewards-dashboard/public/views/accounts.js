@@ -123,14 +123,17 @@ async function runSelectedAccounts(prepareLogin = false) {
         const failures = results.flatMap((result, index) =>
             result.status === 'rejected' ? [`${targets[index].server.name}: ${result.reason.message}`] : []
         )
-        context.toast(
-            failures.length
-                ? failures.join(' · ')
-                : prepareLogin
-                  ? '已开始准备登录。请查看账号就绪状态。'
-                  : `已在 ${targets.length} 台服务器上启动选中的账号。`,
-            failures.length ? 'error' : 'success'
+        const skips = results.flatMap((result, index) =>
+            result.status === 'fulfilled' && result.value?.skippedAccountsNote
+                ? [`${targets[index].server.name}：${result.value.skippedAccountsNote}`]
+                : []
         )
+        const started = results.length - failures.length
+        const success = prepareLogin
+            ? '已开始准备登录。请查看账号就绪状态。'
+            : `已在 ${started} 台服务器上启动账号任务。`
+        const messages = started ? [success, ...skips, ...failures] : failures
+        context.toast(messages.join(' · '), !started ? 'error' : skips.length || failures.length ? 'warn' : 'success')
         context.invalidate()
         await context.refresh()
     } catch (error) {
@@ -171,18 +174,17 @@ function renderBatchToolbar(root) {
             const { usable, running } = controlState(a.serverId)
             return !usable || running || ['queued', 'checking', 'needsLogin', 'waiting'].includes(a.login.state)
         })
-    loginProgress.textContent = loginSelected.length
-        ? `${loginSelected.filter(a => a.login.state === 'ready').length}/${loginSelected.length} 已就绪`
-        : ''
+    const readyCount = loginSelected.filter(a => a.login.state === 'ready').length
+    loginProgress.textContent = loginSelected.length ? `${readyCount}/${loginSelected.length} 已就绪` : ''
 
     const runBtn = U.$('#accountsRunSelected', root)
     runBtn.disabled =
         batchRunning ||
         count === 0 ||
-        loginSelected.some(a => a.login.state !== 'ready') ||
-        configured.some(account => {
+        (readyCount === 0 && loginSelected.length === count) ||
+        selected.some(account => {
             const { usable, running } = controlState(account.serverId)
-            return selectedForBatch.has(account.key) && (!usable || running)
+            return !usable || running
         })
     U.$('.accounts-run-selected-label', runBtn).textContent = batchRunning ? '正在提交…' : '运行选中账号'
 }
