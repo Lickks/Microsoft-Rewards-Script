@@ -2181,7 +2181,7 @@ starting a second unusable instance.
 | `GET /login/challenge` | 在 `preparing` 为真时轮询。出现 `challenge` 后读取 `id`、`accountIndex`、`email`、`platform` 与 `expiresAt`。 |
 | `POST /login/challenge/:id` | 对当前挑战执行下述操作。 |
 | `GET /login/challenge/:id/stream` | 手动登录画面和微软登录请求状态。使用 SSE 发送 `frame`、`network`、`unavailable` 和 `ended` 事件。 |
-| `GET /accounts` | 查看各账号的 `login.state`，以及可用的 `login.platform`、`login.reason`、`login.network` 和 `login.appAuthorized`。 |
+| `GET /accounts` | 查看各账号的 `login.state`、本地会话状态 `login.sessionState`（`first`、`stored`、`expired`、`unknown`），以及可用的 `login.platform`、`login.reason`、`login.network` 和 `login.appAuthorized`。 |
 
 支持统一登录的账号返回 `login.unified: true`。向 `POST /login/prepare` 提交 `{"accountIndex":1,"platform":"unified"}`，面板按需接续移动端、Bing、App 和桌面端登录。每个步骤有独立挑战 ID。面板在 `canVerify` 为真时发起一次 `{"action":"verify","unified":true}`，随后继续轮询至账号准备完成。需要手动确认时可在同一个弹窗中操作。网页就绪后可用 `platform: "app"` 单独恢复 App 授权。服务另开浏览器核验移动会话，确认 App 和网页的会员身份一致后保存。App 状态在授权验证和实际运行时更新，缺省表示待验证。
 

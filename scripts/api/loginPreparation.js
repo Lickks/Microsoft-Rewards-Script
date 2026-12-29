@@ -25,6 +25,17 @@ function failure(code, message) {
     return Object.assign(new Error(message), { code })
 }
 
+function storedPlatforms(sessions) {
+    const stored = new Map()
+    for (const session of sessions) {
+        if (!session.hasStorageState) continue
+        const email = session.email.toLowerCase()
+        if (!stored.has(email)) stored.set(email, new Set())
+        if (session.hasActiveCookies ?? session.cookieCount) stored.get(email).add(session.platform)
+    }
+    return stored
+}
+
 export async function openRewardsVerificationPage(page) {
     const hostLabel = () => {
         const url = URL.parse(page.url())
@@ -89,6 +100,27 @@ export class LoginPreparation {
         return this.accounts.get(index) ?? { state: 'pending' }
     }
 
+    describeAccounts(accounts, sessionPath) {
+        const revision = this.configRevision()
+        let stored
+        try {
+            if (revision) stored = storedPlatforms(this.readStoredSessions(sessionPath))
+        } catch {
+            // Account controls still work when the session metadata is temporarily unavailable.
+        }
+        for (const account of accounts) {
+            const login = this.status(account.index, revision)
+            const platforms = stored?.get(account.email.toLowerCase())
+            let sessionState = 'unknown'
+            if (stored) {
+                if (!platforms) sessionState = 'first'
+                else if (!platforms.size) sessionState = 'expired'
+                else sessionState = 'stored'
+            }
+            account.login = { ...login, sessionState, unified: true, automatic: true }
+        }
+    }
+
     invalidate(email) {
         for (const account of loadAccounts()) {
             if (account.email.toLowerCase() === email.toLowerCase()) {
@@ -129,13 +161,7 @@ export class LoginPreparation {
             throw failure('BAD_REQUEST', '存在重复的微软账号邮箱，请修正账号配置后重试。')
         }
         const config = loadConfig(true)
-        const stored = new Map()
-        for (const session of this.readStoredSessions(config.sessionPath)) {
-            if (!session.hasStorageState || !session.cookieCount) continue
-            const email = session.email.toLowerCase()
-            if (!stored.has(email)) stored.set(email, new Set())
-            stored.get(email).add(session.platform)
-        }
+        const stored = storedPlatforms(this.readStoredSessions(config.sessionPath))
         if (this.revision !== revision) this.accounts.clear()
         this.revision = revision
         if (platform === 'app' && this.status(accounts[0].index, revision).state !== 'ready') {
@@ -354,13 +380,14 @@ export class LoginPreparation {
             network: { http: 'ok' }
         })
         const needsApp = mobile && (bot.needsAppActivities() || bot.config.experimental.edgeBrowsing)
-        let page = await this.openBrowser(bot, account, mobile, Boolean(account.platform && !status.hasStoredSession))
+        const hasSession = account.savedPlatforms.has(mobile ? 'mobile' : 'desktop')
+        let page = await this.openBrowser(bot, account, mobile, Boolean(account.platform && !hasSession))
         let context = page.context()
         let bingStarted = false
         let webReady = false
         let appAuthorized
         try {
-            if (platform !== 'app' && account.platform && status.hasStoredSession) {
+            if (platform !== 'app' && account.platform && hasSession) {
                 const identity = await verifyRewardsDashboardIdentity(page, bot.browser.react, account.email)
                 if (identity === 'match') {
                     webReady = await hasBingRewardsData(page)
@@ -442,7 +469,9 @@ export class LoginPreparation {
                             throw failure('LOGIN_CONFLICT', 'Bing 登录后未能确认 Rewards 邮箱，请用配置中的账号登录。')
                         }
                     }
-                    if (unified && needsApp && account.platform) return true
+                    // Keep an existing login until its replacement passes the App check.
+                    // For first login, save verified web access before opening App consent.
+                    if (unified && needsApp && account.platform && hasSession) return true
                     if (needsApp && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
                     }

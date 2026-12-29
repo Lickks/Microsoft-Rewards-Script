@@ -21,7 +21,7 @@ services:
             # API schedule changes are saved to ./config/schedule.json, delete
             # that file to revert to the base CRON_SCHEDULE again.
             CRON_SCHEDULE: '0 7 * * *' # use crontab.guru to customize your schedule
-            RUN_ON_START: 'true' # run script immediately on container start
+            RUN_ON_START: '${RUN_ON_START:-false}'
             SKIP_RANDOM_SLEEP: 'false'
             #MIN_SLEEP_MINUTES: "5"
             #MAX_SLEEP_MINUTES: "50"
@@ -97,6 +97,8 @@ services:
         environment:
             CONTROL_API_URL: '${DASHBOARD_CONTROL_API_URL:-http://microsoft-rewards-script:3010}'
             CONTROL_API_TOKEN: '${API_TOKEN:-}'
+            DASHBOARD_USERNAME: '${DASHBOARD_USERNAME:-}'
+            DASHBOARD_PASSWORD: '${DASHBOARD_PASSWORD:-}'
             TZ: '${TZ:-Asia/Shanghai}'
         volumes:
             - '${DASHBOARD_DATA_DIR:-./rewards-dashboard/data}:/data'

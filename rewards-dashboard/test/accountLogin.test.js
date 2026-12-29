@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+test('manual login stays discoverable before the first run, after expiry and while resuming', async () => {
+    const { loginPresentation } = await import('../public/views/accountLogin.js')
+    const login = { state: 'pending', automatic: true, unified: true, sessionState: 'first' }
+    assert.equal(loginPresentation(login).label, '首次登录')
+    assert.equal(loginPresentation(login).action, '手动登录')
+    assert.equal(loginPresentation({ ...login, sessionState: 'stored' }).label, '会话已保存')
+    assert.equal(loginPresentation({ ...login, sessionState: 'expired' }).action, '重新登录')
+    assert.equal(loginPresentation({ ...login, state: 'waiting' }).action, '继续登录')
+    assert.equal(loginPresentation({ ...login, state: 'checking' }).highlight, false)
+    const unavailable = loginPresentation({ ...login, dashboardAuthRequired: true, setupRequired: 'API_TOKEN' })
+    assert.match(unavailable.setupHint, /DASHBOARD_USERNAME、DASHBOARD_PASSWORD、API_TOKEN/)
+})
+
 test('login input merges adjacent text without crossing editing actions', async () => {
     const { createLoginCommandQueue } = await import('../public/views/accountLogin.js')
     const sent = []

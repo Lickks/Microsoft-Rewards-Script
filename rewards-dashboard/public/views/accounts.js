@@ -1,6 +1,6 @@
 /* global CSS, document, window */
 import * as U from '../util.js'
-import { openAccountLogin } from './accountLogin.js'
+import { loginPresentation, openAccountLogin } from './accountLogin.js'
 import { combineAccounts, loadServers } from '../serverViews.js'
 import {
     renderActivity,
@@ -289,6 +289,7 @@ function renderAccountPanel(a, live) {
             : displayStatus
 
     const login = a.login
+    const presentation = loginPresentation(login)
     const loginLabels = {
         pending: login?.automatic ? '运行时自动登录' : '待核验',
         queued: login?.hasStoredSession ? '已有会话 · 等待核验' : '等待核验',
@@ -308,27 +309,29 @@ function renderAccountPanel(a, live) {
                   : 'App 需授权'
             : ''
     const loginLabel = login
-        ? [loginLabels[login.state], platform, appLogin, login.reason].filter(Boolean).join(' · ')
+        ? [presentation.label || loginLabels[login.state], platform, appLogin, login.reason, presentation.setupHint]
+              .filter(Boolean)
+              .join(' · ')
         : ''
-    const waiting = login?.state === 'waiting'
+    const waiting = presentation?.waiting
     const loginActions = login?.unified
-        ? { unified: waiting ? '继续登录' : '登录' }
+        ? { unified: presentation.action }
         : { desktop: '桌面端登录', mobile: '移动端登录' }
     if (login?.state === 'ready' && (!login.unified || login.appAuthorized === false)) loginActions.app = 'App 授权'
     if (!login?.unified && waiting && login.platform === 'app') loginActions.app = '继续授权'
-    const loginBusy = ['queued', 'checking', 'needsLogin'].includes(login?.state)
+    const loginDisabled = !usable || running || presentation?.busy || presentation?.setupHint
     const loginButtons =
         login && a.configured && Number.isInteger(a.index)
             ? Object.entries(loginActions)
                   .map(
                       ([value, label]) =>
-                          `<button type="button" class="btn btn-small" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${!usable || running || loginBusy || (waiting && !login.unified && value !== 'app') ? 'disabled' : ''}>${label}</button>`
+                          `<button type="button" class="btn btn-small${presentation.highlight ? ' btn-primary' : ''}" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${loginDisabled || (waiting && !login.unified && value !== 'app') ? 'disabled' : ''}>${label}</button>`
                   )
                   .join('')
             : ''
     const runButton =
         a.configured && Number.isInteger(a.index)
-            ? `<button type="button" class="btn btn-primary btn-small acc-run-button" data-run-account="${U.escapeAttr(a.key)}" aria-label="仅运行 ACCOUNT_${a.index}" ${
+            ? `<button type="button" class="btn${presentation?.highlight ? '' : ' btn-primary'} btn-small acc-run-button" data-run-account="${U.escapeAttr(a.key)}" aria-label="仅运行 ACCOUNT_${a.index}" ${
                   !usable || running || launching.has(a.key) || !canRunAccount(a) ? 'disabled' : ''
               } title="仅运行 ACCOUNT_${a.index}"><i class="ph ph-play acc-run-icon" aria-hidden="true"></i><span class="acc-run-label">${launching.has(a.key) ? '正在启动…' : '单独运行'}</span></button>`
             : ''

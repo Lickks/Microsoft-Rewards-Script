@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { listStoredSessions } from './sessionStore.js'
 import { selectRunAccounts } from './accounts.js'
 import { LoginPreparation, openRewardsVerificationPage } from './loginPreparation.js'
 
@@ -36,6 +41,45 @@ const accounts = [2, 5, 8, 11].map(index => ({
 const createBot = () => ({ verifyLoginHttp: async () => {}, needsDesktopLogin: () => true })
 const accountEnv = indexes =>
     Object.fromEntries(indexes.map(index => [`ACCOUNT_${index}_EMAIL`, `account-${index}@example.invalid`]))
+
+test('first Docker login uses stored web session metadata independently of run history', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'first-login-'))
+    const preparation = new LoginPreparation(
+        () => 'current',
+        path => listStoredSessions(dir, path).sessions
+    )
+    const first = { index: 1, email: 'one@example.invalid' }
+    const describe = () => {
+        preparation.describeAccounts([first], dir)
+        return first.login
+    }
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    assert.equal(describe().sessionState, 'first')
+    const db = new DatabaseSync(join(dir, 'sessions.db'))
+    try {
+        db.exec(
+            'CREATE TABLE sessions (email TEXT, platform TEXT, storage_state TEXT, fingerprint TEXT, updated_at INTEGER)'
+        )
+        const insert = db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)')
+        insert.run(first.email, 'mobile', null, '{}', Date.now())
+        assert.equal(describe().sessionState, 'first')
+        insert.run(first.email, 'desktop', JSON.stringify({ cookies: [{ expires: 1 }] }), null, Date.now())
+        assert.equal(describe().sessionState, 'expired')
+        db.prepare('UPDATE sessions SET storage_state = ? WHERE platform = ?').run(
+            JSON.stringify({ cookies: [{ expires: -1, value: 'fixture-value' }] }),
+            'mobile'
+        )
+        assert.equal(describe().sessionState, 'stored')
+        assert.equal(JSON.stringify(describe()).includes('fixture-value'), false)
+        preparation.revision = 'current'
+        preparation.accounts.set(first.index, { state: 'ready' })
+        assert.equal(describe().state, 'ready')
+        preparation.accounts.set(first.index, { state: 'waiting', platform: 'desktop' })
+        assert.equal(describe().state, 'waiting')
+    } finally {
+        db.close()
+    }
+})
 
 test('checks three accounts concurrently and accepts the ready subset despite an AI login waiting', async () => {
     let revision = 'old'

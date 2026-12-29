@@ -1,4 +1,6 @@
+/* global window */
 import * as U from '../util.js'
+import { loginPresentation, openAccountLogin } from './accountLogin.js'
 import { accountTotals, combineAccounts, loadServers } from '../serverViews.js'
 // Import BOTH chart builders
 import { buildAccumBarHtml, buildHeatmapHtml, lineChart } from '../charts.js'
@@ -290,6 +292,10 @@ function renderAccountRows(root) {
         }
 
         const dur = a.lastDurationSec != null ? U.fmtDuration(a.lastDurationSec) : null
+        const login = a.configured && Number.isInteger(a.index) && a.login?.unified ? loginPresentation(a.login) : null
+        const loginAction = login?.highlight
+            ? `<button type="button" class="btn btn-primary btn-small" data-login-account="${U.escapeAttr(a.key)}" ${!usable || running || login.setupHint ? 'disabled' : ''}>${login.action}</button>`
+            : ''
 
         const sub =
             displayStatus === 'running'
@@ -318,9 +324,10 @@ function renderAccountRows(root) {
                         </span>
                     </div>
                     <div class="hero-acc-sub">
-                        ${sub}
+                        ${loginAction && !running ? login.label || '等待微软确认' : sub}
                         ${a.lastPointsAt ? ` · <time datetime="${U.escapeAttr(a.lastPointsAt)}" title="${U.escapeAttr(U.fmtDateTime(a.lastPointsAt))}">余额更新 ${U.escapeHtml(U.fmtRelative(a.lastPointsAt))}</time>` : ''}
                     </div>
+                    ${loginAction && login.setupHint ? `<div class="hero-acc-warning">${U.escapeHtml(login.setupHint)}</div>` : ''}
                     ${
                         ['error', 'partial'].includes(displayStatus) && a.lastError
                             ? `<div class="hero-acc-error">${U.escapeHtml(
@@ -330,6 +337,7 @@ function renderAccountRows(root) {
                     }
                 </div>
                 <div class="hero-acc-actions">
+                    ${loginAction}
                     ${
                         a.configured && Number.isInteger(a.index)
                             ? `<button type="button" class="link-btn" data-run-account="${U.escapeAttr(a.key)}" ${!usable || running || launching.has(a.key) ? 'disabled' : ''} title="仅运行 ACCOUNT_${a.index}">${launching.has(a.key) ? '正在启动…' : '单独运行'}</button>`
@@ -366,6 +374,12 @@ function renderAccountRows(root) {
         track.scrollLeft = track.scrollWidth
     })
 
+    container.querySelectorAll('button[data-login-account]').forEach(btn =>
+        btn.addEventListener('click', () => {
+            const account = accounts.find(a => a.key === btn.dataset.loginAccount)
+            if (account) void openAccountLogin(account, 'unified', context)
+        })
+    )
     container.querySelectorAll('button[data-run-account]').forEach(btn =>
         btn.addEventListener('click', () => {
             const account = accounts.find(a => a.key === btn.dataset.runAccount)

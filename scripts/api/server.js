@@ -526,14 +526,11 @@ const requestHandler = async (req, res) => {
         // account overview
         if (method === 'GET' && pathname === '/accounts') {
             const accounts = mergeAccountStats(loadAccounts(), pm.getHistory().map(toHistoryRecord))
-            const revision = loginPreparation?.configRevision()
             if (loginPreparation) {
-                for (const account of accounts) {
-                    account.login = {
-                        ...loginPreparation.status(account.index, revision),
-                        unified: true,
-                        automatic: true
-                    }
+                const config = loadConfigSafe(projectRoot)?.data
+                loginPreparation.describeAccounts(accounts, config?.sessionPath ?? 'sessions')
+                if (!TOKEN) {
+                    for (const account of accounts) account.login.setupRequired = 'API_TOKEN'
                 }
             }
             return sendJson(res, 200, { accounts, count: accounts.length })

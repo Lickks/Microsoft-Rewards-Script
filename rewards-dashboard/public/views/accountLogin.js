@@ -18,6 +18,27 @@ const loginTitles = { unified: '登录', mobile: '移动端登录', desktop: '�
 const TEXT_BATCH_MS = 40
 const MAX_TEXT_LENGTH = 1024
 
+export function loginPresentation(login) {
+    if (!login) return null
+    const setup = []
+    if (login.dashboardAuthRequired) setup.push('DASHBOARD_USERNAME', 'DASHBOARD_PASSWORD')
+    if (login.setupRequired === 'API_TOKEN') setup.push('API_TOKEN')
+    const setupHint = setup.length ? `手动登录需要在 .env 设置 ${setup.join('、')}，然后重建容器。` : ''
+    const busy = ['queued', 'checking', 'needsLogin'].includes(login.state)
+    const waiting = login.state === 'waiting'
+    const first = !busy && !waiting && login.sessionState === 'first'
+    const expired = !busy && !waiting && login.sessionState === 'expired'
+    let label = ''
+    if (first) label = '首次登录'
+    else if (expired) label = '会话失效'
+    else if (login.state === 'pending' && login.sessionState === 'stored') label = '会话已保存'
+    let action = '登录'
+    if (waiting) action = '继续登录'
+    else if (first) action = '手动登录'
+    else if (expired || login.state === 'ready' || login.sessionState === 'stored') action = '重新登录'
+    return { label, action, setupHint, busy, waiting, highlight: first || expired || waiting }
+}
+
 export function createLoginCommandQueue(send) {
     let tail = Promise.resolve()
     let textBatch

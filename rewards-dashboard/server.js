@@ -962,8 +962,14 @@ async function handleApi(req, res, url) {
                 ? new Date(Date.now() - effectiveHistoryDays * 24 * 60 * 60 * 1000).toISOString()
                 : null
         const histories = effectiveHistoryDays !== 0 ? store.allAccountHistories({ since }) : {}
+        const accounts = mergeAccounts(apiAccounts, store.snapshotAccounts(), histories, store.accountActivities())
+        if (!DASHBOARD_AUTH_ENABLED) {
+            for (const account of accounts) {
+                if (account.login) account.login.dashboardAuthRequired = true
+            }
+        }
         return sendJson(res, 200, {
-            accounts: mergeAccounts(apiAccounts, store.snapshotAccounts(), histories, store.accountActivities()),
+            accounts,
             histories,
             historyDays: effectiveHistoryDays,
             apiError

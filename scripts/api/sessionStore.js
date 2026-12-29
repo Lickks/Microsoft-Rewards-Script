@@ -25,14 +25,23 @@ function closeDatabase(db) {
     } catch {}
 }
 
-function cookieCount(storageState) {
-    if (!storageState) return 0
+function cookieStats(storageState) {
+    if (!storageState) return { cookieCount: 0, hasActiveCookies: false }
     try {
-        const parsed = JSON.parse(storageState)
-        return Array.isArray(parsed?.cookies) ? parsed.cookies.length : 0
+        const { cookies } = JSON.parse(storageState)
+        const now = Date.now() / 1000
+        if (Array.isArray(cookies)) {
+            return {
+                cookieCount: cookies.length,
+                hasActiveCookies: cookies.some(
+                    cookie => cookie && (cookie.expires === -1 || cookie.expires == null || cookie.expires > now)
+                )
+            }
+        }
     } catch {
-        return null
+        // Invalid browser state cannot be restored.
     }
+    return { cookieCount: null, hasActiveCookies: false }
 }
 
 function toSession(row) {
@@ -45,7 +54,7 @@ function toSession(row) {
             Number.isFinite(updatedAt) && !Number.isNaN(updatedDate.getTime()) ? updatedDate.toISOString() : null,
         hasStorageState: Boolean(row.storage_state),
         hasFingerprint: Boolean(row.fingerprint),
-        cookieCount: cookieCount(row.storage_state)
+        ...cookieStats(row.storage_state)
     }
 }
 

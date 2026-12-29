@@ -190,7 +190,8 @@ cp env.example .env
 
 ```dotenv
 ACCOUNT_1_EMAIL=you@example.com
-ACCOUNT_1_PASSWORD=your_password
+# 如果通过积分面板手动登录，可以只填写邮箱
+# ACCOUNT_1_PASSWORD=your_password
 ```
 
 > 多账号按 `ACCOUNT_2_*`、`ACCOUNT_3_*` 递增（编号无需连续，按编号升序运行）。完整字段见 `env.example`。
@@ -212,7 +213,7 @@ ACCOUNT_1_PASSWORD=your_password
 
 - `TZ`：时区（默认 `Asia/Shanghai`）
 - `CRON_SCHEDULE`：调度（默认 `0 7 * * *`，每天 7 点）
-- `RUN_ON_START`：容器启动时是否立即跑一次（默认 `true`）
+- `RUN_ON_START`：容器启动时是否立即跑一次（默认 `false`，在 `.env` 中设置 `RUN_ON_START=true` 可开启）
 - `CONFIG_SEARCH_QUERY_ENGINES`：查询源，国内推荐 `china,local`
 - `CONFIG_CHINA_API_APPKEY`：gmya.net appkey，解除免费档限流（留空走免费档）
 - `CONFIG_PUSHPLUS_*` / `CONFIG_SERVERCHAN_*` / `CONFIG_CLAWBOT_*`：微信推送
@@ -224,6 +225,8 @@ ACCOUNT_1_PASSWORD=your_password
 ```bash
 docker compose up -d --build
 ```
+
+使用[积分面板](rewards-dashboard/README.md)手动登录时，在根目录 `.env` 设置 `API_MODE=true`、`API_TOKEN`、`DASHBOARD_USERNAME` 和 `DASHBOARD_PASSWORD`，运行 `docker compose --profile dashboard up -d --build`。打开 `http://localhost:8890`，在「总览」或「账号」中点「手动登录」，按微软页面提示完成确认。
 
 > **重要**：改了代码或 Dockerfile 后必须加 `--build` 重建镜像，否则跑的还是旧镜像。
 
