@@ -22,11 +22,7 @@ import type { AccountLocale } from './util/Locale'
 import { configureHumanize, shouldSkipRunToday, waitForQuietHours, markRunSucceeded } from './util/Humanize'
 
 import { URLs } from './constants/urls'
-import {
-    getBingRewardsProfile,
-    PREPARED_SESSION_REQUIRED,
-    verifyRewardsDashboardIdentity
-} from './browser/auth/PreparedSession'
+import { getBingRewardsProfile, verifyRewardsDashboardIdentity } from './browser/auth/PreparedSession'
 import { Login } from './browser/auth/Login'
 import Activities from './functions/Activities'
 import { SearchManager } from './functions/activities/search/SearchManager'
@@ -348,9 +344,6 @@ export class MicrosoftRewardsBot {
 
             worker.on('message', (msg: WorkerMessage) => {
                 if (msg.appLogin && process.connected) process.send?.({ appLogin: msg.appLogin })
-                if ('sessionExpired' in msg && typeof msg.sessionExpired === 'string' && process.connected) {
-                    process.send?.({ sessionExpired: msg.sessionExpired })
-                }
                 if (msg.__stats) {
                     allAccountStats.push(...msg.__stats)
                 }
@@ -583,11 +576,9 @@ export class MicrosoftRewardsBot {
                     }`
                 )
 
-                this.http = new HttpClient(
-                    account.proxy,
-                    { 'Accept-Language': this.accountLocale.acceptLanguage },
-                    process.env.REWARDS_PREPARED_LOGIN === 'true'
-                )
+                this.http = new HttpClient(account.proxy, {
+                    'Accept-Language': this.accountLocale.acceptLanguage
+                })
 
                 let flowError: string | undefined
                 const result: AccountRunResult | undefined = await pointHistoryContext
@@ -901,7 +892,6 @@ export class MicrosoftRewardsBot {
                     }
                     if (process.connected)
                         process.send?.({ appLogin: { email: accountEmail, authorized: Boolean(this.accessToken) } })
-                    if (!this.accessToken) reportIncomplete('移动端应用授权未完成')
                 }
 
                 await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
@@ -922,7 +912,6 @@ export class MicrosoftRewardsBot {
                         await closeDesktopSession()
                         this.logger.info('main', 'FLOW', '桌面会话预热完成 | 后续桌面阶段将直接复用已保存会话')
                     } catch (error) {
-                        if (error instanceof Error && error.message === PREPARED_SESSION_REQUIRED) throw error
                         desktopPrewarmFailed = true
                         this.logger.warn(
                             'main',

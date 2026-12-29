@@ -4,8 +4,6 @@ import type { RewardsFlyoutData } from '../FlyoutDashboard'
 import type { DashboardData } from '../../interface/DashboardData'
 import type ReactFunc from '../ReactFunc'
 
-export const PREPARED_SESSION_REQUIRED = '会话失效或无法确认，请重新准备登录'
-
 export async function verifyRewardsDashboardIdentity(page: Page, react: ReactFunc, email: string) {
     const response = await page
         .goto(URLs.rewards.dashboard, { waitUntil: 'domcontentloaded', timeout: 12000 })

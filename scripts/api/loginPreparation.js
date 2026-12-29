@@ -103,8 +103,14 @@ export class LoginPreparation {
     recordAppLogin(email, authorized) {
         const account = loadAccounts().find(item => item.email.toLowerCase() === email.toLowerCase())
         if (!account) return
-        const status = this.status(account.index)
-        if (status.state === 'ready') status.appAuthorized = authorized
+        const revision = this.configRevision()
+        if (!revision) return
+        if (this.revision !== revision) {
+            this.accounts.clear()
+            this.revision = revision
+        }
+        // The worker attempts App authorization only after the mobile web login.
+        this.accounts.set(account.index, { state: 'ready', appAuthorized: authorized })
     }
 
     start(accounts, platform) {

@@ -1163,12 +1163,12 @@ Supported body fields:
 
 `accountIndex` and `excludedAccountIndexes` are mutually exclusive.
 
-With login preparation enabled, batch starts and restarts run the ready accounts
-in the requested selection. When accounts are skipped, the response includes
-`skippedAccounts` with their original `index`, login `state` and `reason`, and
-`skippedAccountsNote` for display. `excludedAccounts` lists explicitly excluded
-accounts. If none of the requested accounts are ready, the API returns HTTP 409
-with `LOGIN_NOT_READY`.
+The bot signs in during each run, including restarts and scheduled runs.
+Accounts currently in a manual sign-in or verification flow are listed in
+`skippedAccounts` with their original `index`, login `state` and `reason`.
+`skippedAccountsNote` summarizes these conflicts. `excludedAccounts` lists
+explicit exclusions. HTTP 409 with `LOGIN_NOT_READY` means all selected
+accounts are busy with panel login operations or no account is configured.
 
 #### Start all configured accounts
 
@@ -2171,7 +2171,7 @@ starting a second unusable instance.
 
 ## Docker 登录准备
 
-Docker 的 API 模式在启动任务前检查登录准备状态。批量启动、重启及定时触发只运行所选账号中已就绪的账号，运行提示或定时结果会列出自动跳过的账号及原因。HTTP 409 的 `LOGIN_NOT_READY` 表示所选账号中没有已就绪账号。控制 API 启动后及运行配置变更后自动核验，同时检查最多三个账号。浏览器会话保留在现有 `sessions` 挂载中。需要 AI 处理的账号在独立队列等待，同一时间只提供一个登录挑战。
+手动、批量和定时任务在运行时加载 `sessions` 中的会话，登录 Rewards，验证 Bing，再按任务配置请求 App 授权。App 授权未完成时跳过依赖授权的活动，其余任务继续执行。面板提供可选的手动登录和核验。正在手动登录或核验的账号会暂时跳过，其余账号照常启动。
 
 面板转发登录准备和操作请求。桌面端和移动端的手动登录画面通过 HTTP 事件流推送。可在执行服务配置 `API_LOGIN_AGENT_TOKEN`，让 AI 用自己的 Bearer token 调用登录挑战接口。准备批次、面板画面和启动任务使用 `API_TOKEN`。
 

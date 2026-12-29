@@ -51,6 +51,11 @@ function selectableAccounts() {
     return (accountsPayload?.accounts || []).filter(account => account.configured && Number.isInteger(account.index))
 }
 
+function canRunAccount({ login }) {
+    if (!login || login.state === 'ready') return true
+    return login.automatic && ['pending', 'blocked'].includes(login.state)
+}
+
 async function runAccount(account) {
     if (!context || !account.configured || !Number.isInteger(account.index)) return
 
@@ -175,14 +180,13 @@ function renderBatchToolbar(root) {
             const { usable, running } = controlState(a.serverId)
             return !usable || running || ['queued', 'checking', 'needsLogin', 'waiting'].includes(a.login.state)
         })
-    const readyCount = loginSelected.filter(a => a.login.state === 'ready').length
-    loginProgress.textContent = loginSelected.length ? `${readyCount}/${loginSelected.length} 已就绪` : ''
+    const available = selected.filter(canRunAccount).length
+    loginProgress.textContent = loginSelected.length ? `${available}/${count} 可运行` : ''
 
     const runBtn = U.$('#accountsRunSelected', root)
     runBtn.disabled =
         batchRunning ||
-        count === 0 ||
-        (readyCount === 0 && loginSelected.length === count) ||
+        available === 0 ||
         selected.some(account => {
             const { usable, running } = controlState(account.serverId)
             return !usable || running
@@ -286,7 +290,7 @@ function renderAccountPanel(a, live) {
 
     const login = a.login
     const loginLabels = {
-        pending: '待核验',
+        pending: login?.automatic ? '运行时自动登录' : '待核验',
         queued: login?.hasStoredSession ? '已有会话 · 等待核验' : '等待核验',
         checking: login?.hasStoredSession ? '已有会话 · 核验中' : '正在核验',
         needsLogin: login?.hasStoredSession ? '需重新登录' : '需要登录',
@@ -325,7 +329,7 @@ function renderAccountPanel(a, live) {
     const runButton =
         a.configured && Number.isInteger(a.index)
             ? `<button type="button" class="btn btn-primary btn-small acc-run-button" data-run-account="${U.escapeAttr(a.key)}" aria-label="仅运行 ACCOUNT_${a.index}" ${
-                  !usable || running || launching.has(a.key) || (login && login.state !== 'ready') ? 'disabled' : ''
+                  !usable || running || launching.has(a.key) || !canRunAccount(a) ? 'disabled' : ''
               } title="仅运行 ACCOUNT_${a.index}"><i class="ph ph-play acc-run-icon" aria-hidden="true"></i><span class="acc-run-label">${launching.has(a.key) ? '正在启动…' : '单独运行'}</span></button>`
             : ''
 

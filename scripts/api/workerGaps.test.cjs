@@ -596,6 +596,61 @@ test('a missing mobile search perk is checked again before desktop searches', as
     )
 })
 
+test('Docker runs the full Rewards and Bing login before requesting App access on Obscura', async t => {
+    const { Login } = require('../../src/browser/auth/Login.ts')
+    const { URLs, REWARDS_BASE_URL } = require('../../src/constants/urls.ts')
+    const session = require('../../src/util/SessionStore.ts')
+    const { bot } = createFlowBot(t, 'browser')
+    const steps = []
+    const previous = process.env.REWARDS_PREPARED_LOGIN
+    process.env.REWARDS_PREPARED_LOGIN = 'true'
+    t.after(() => {
+        if (previous === undefined) delete process.env.REWARDS_PREPARED_LOGIN
+        else process.env.REWARDS_PREPARED_LOGIN = previous
+    })
+    bot.config.browserChannel = 'obscura'
+    bot.browser.utils = {
+        reloadBadPage: async () => {},
+        disableFido: async () => {},
+        tryDismissAllMessages: async () => {}
+    }
+    bot.browser.func.bootstrap = async () => steps.push('rewards-context')
+    t.mock.method(session, 'saveStorageState', () => steps.push('save'))
+    bot.login = new Login(bot)
+    bot.login.detectCurrentState = async () => 'LOGGED_IN'
+    let current
+    const context = {
+        newPage: async () => page,
+        cookies: async () => [],
+        storageState: async () => ({ cookies: [], origins: [] })
+    }
+    const page = {
+        context: () => context,
+        url: () => current,
+        goto: async url => {
+            steps.push(url)
+            current = url
+        },
+        isClosed: () => false,
+        waitForSelector: async () => ({}),
+        request: {
+            get: async url => {
+                steps.push('app')
+                const callback = new URL(URLs.auth.oauthRedirect)
+                callback.searchParams.set('state', new URL(url).searchParams.get('state'))
+                callback.searchParams.set('code', 'fixture')
+                return { url: () => callback.href, status: () => 200 }
+            }
+        }
+    }
+    bot.browserFactory.createBrowser = async () => ({ context, fingerprint: {} })
+    bot.http.request = async () => ({ data: { access_token: 'offline-token' } })
+    await bot.Main(account)
+    const webLogin = [URLs.rewards.userLogin, REWARDS_BASE_URL, URLs.auth.bingSignIn, 'rewards-context', 'save']
+    assert.deepEqual(steps, [...webLogin, 'app', ...webLogin])
+    assert.equal(bot.accessToken, 'offline-token')
+})
+
 test('Obscura authorizes app activities in its restored mobile browser', async t => {
     const { bot } = createFlowBot(t, 'browser')
     bot.config.browserChannel = 'obscura'
@@ -606,7 +661,22 @@ test('Obscura authorizes app activities in its restored mobile browser', async t
     assert.equal(result.error, undefined)
 })
 
-test('mobile authorization and search failures keep points already credited', async t => {
+test('missing App authorization skips App activities without failing a completed web run', async t => {
+    const { bot } = createFlowBot(t, 'browser')
+    bot.config.browserChannel = 'obscura'
+    bot.login.getAppAccessToken = async () => ''
+    bot.browser.func.getAppDashboardData = t.mock.fn()
+    bot.browser.func.getCurrentPoints = async () => 103
+    const result = await bot.Main(account)
+    assert.equal(bot.browser.func.getAppDashboardData.mock.callCount(), 0)
+    for (const name of ['doDailyCheckIn', 'doAppPromotions', 'doReadToEarn']) {
+        assert.equal(bot.activities[name].mock.callCount(), 0)
+    }
+    assert.equal(result.collectedPoints, 3)
+    assert.equal(result.error, undefined)
+})
+
+test('a search failure is reported even when App authorization is unavailable', async t => {
     const { bot } = createFlowBot(t, 'browser')
     bot.config.browserChannel = 'obscura'
     bot.login.getAppAccessToken = async () => ''
@@ -619,7 +689,7 @@ test('mobile authorization and search failures keep points already credited', as
     bot.browser.func.getCurrentPoints = async () => 103
     const result = await bot.Main(account)
     assert.equal(result.collectedPoints, 3)
-    assert.equal(result.error, '移动端应用授权未完成 · 桌面端搜索中止')
+    assert.equal(result.error, '桌面端搜索中止')
 })
 
 test('Obscura restores the search page before submitting a query after a destroyed execution context', async t => {

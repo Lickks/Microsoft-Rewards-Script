@@ -1,4 +1,3 @@
-import { hasRewardsSession, PREPARED_SESSION_REQUIRED, verifyRewardsDashboardIdentity } from './PreparedSession'
 import { URLs, REWARDS_BASE_URL } from '../../constants/urls'
 import type { Page } from 'patchright'
 import type { MicrosoftRewardsBot } from '../../index'
@@ -98,11 +97,6 @@ export class Login {
             this.signInMethodsLogged = false
             this.passwordlessMethodSelected = false
             this.bot.logger.info(this.bot.isMobile, 'LOGIN', '开始登录流程')
-
-            if (process.env.REWARDS_PREPARED_LOGIN === 'true') {
-                await this.finalizeLogin(page, account)
-                return
-            }
 
             await page
                 .goto(URLs.rewards.userLogin, {
@@ -855,28 +849,11 @@ export class Login {
     private async finalizeLogin(page: Page, account: Account) {
         this.bot.logger.info(this.bot.isMobile, 'LOGIN', '完成登录')
 
-        const prepared = process.env.REWARDS_PREPARED_LOGIN === 'true'
-        const identity = prepared
-            ? await verifyRewardsDashboardIdentity(page, this.bot.browser.react, account.email)
-            : 'unavailable'
-        if (identity === 'unavailable') {
-            await page.goto(REWARDS_BASE_URL, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {})
-        }
+        await page.goto(REWARDS_BASE_URL, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {})
 
         const rewardsLanding = new URL(page.url())
         const rewardsHostname = rewardsLanding.hostname.toLowerCase()
         const loginRewardsSuccess = rewardsHostname === 'bing.com' || rewardsHostname.endsWith('.bing.com')
-        if (prepared) {
-            const sessionVerified =
-                identity === 'match' ||
-                (identity === 'unavailable' &&
-                    loginRewardsSuccess &&
-                    (await hasRewardsSession(page, this.bot.config.browserChannel).catch(() => false)))
-            if (!sessionVerified) {
-                if (process.connected) process.send?.({ sessionExpired: account.email })
-                throw new Error(PREPARED_SESSION_REQUIRED)
-            }
-        }
         if (loginRewardsSuccess) {
             if (rewardsHostname === 'rewards.bing.com') {
                 this.bot.logger.info(this.bot.isMobile, 'LOGIN', '成功登录Microsoft Rewards')
@@ -894,10 +871,8 @@ export class Login {
         // Dismiss at rewards dashboard
         await this.bot.browser.utils.tryDismissAllMessages(page).catch(() => {})
 
-        if (process.env.REWARDS_PREPARED_LOGIN !== 'true') {
-            this.bot.logger.info(this.bot.isMobile, 'LOGIN', '开始Bing会话验证')
-            await this.verifyBingSession(page, account)
-        }
+        this.bot.logger.info(this.bot.isMobile, 'LOGIN', '开始Bing会话验证')
+        await this.verifyBingSession(page, account)
 
         this.bot.logger.info(this.bot.isMobile, 'LOGIN', '获取奖励上下文')
         await this.getRewardsSession(page)

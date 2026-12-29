@@ -102,7 +102,6 @@ export class ProcessManager extends EventEmitter {
 
         if (this.loginEvents) {
             child.on('message', message => {
-                if (typeof message?.sessionExpired === 'string') this.emit('sessionExpired', message.sessionExpired)
                 if (typeof message?.appLogin?.email === 'string' && typeof message.appLogin.authorized === 'boolean') {
                     this.emit('appLogin', message.appLogin)
                 }

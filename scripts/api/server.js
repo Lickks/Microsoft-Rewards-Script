@@ -119,15 +119,14 @@ const REVEAL_ENABLED = envBool('API_ALLOW_CONFIG_REVEAL', false)
 const ALLOW_CONFIG_WRITE = envBool('API_ALLOW_CONFIG_WRITE', false)
 const ALLOW_SCHEDULE_WRITE = envBool('API_ALLOW_SCHEDULE_WRITE', false)
 
-const PREPARED_LOGIN = envStr('REWARDS_PREPARED_LOGIN') === 'true'
-const loginPreparation = PREPARED_LOGIN
+const PANEL_LOGIN = envBool('API_MODE', false) || envBool('REWARDS_PREPARED_LOGIN', false)
+const loginPreparation = PANEL_LOGIN
     ? new LoginPreparation(
           () => {
               const config = loadConfigSafe(projectRoot)?.data
               return config ? crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex') : null
           },
-          sessionPath => listStoredSessions(projectRoot, sessionPath).sessions,
-          refreshLoginPreparation
+          sessionPath => listStoredSessions(projectRoot, sessionPath).sessions
       )
     : null
 
@@ -164,26 +163,13 @@ const pm = new ProcessManager({
     stopTimeoutMs: STOP_TIMEOUT_MS,
     logBufferSize: LOG_BUFFER,
     historySize: RUN_HISTORY,
-    loginEvents: PREPARED_LOGIN,
+    loginEvents: PANEL_LOGIN,
     name: pkgName,
     version: pkgVersion
 })
 
 if (loginPreparation) {
-    pm.on('sessionExpired', email => loginPreparation.invalidate(email))
     pm.on('appLogin', ({ email, authorized }) => loginPreparation.recordAppLogin(email, authorized))
-    pm.on('exit', refreshLoginPreparation)
-}
-
-function refreshLoginPreparation() {
-    if (!TOKEN || !loginPreparation || loginPreparation.running || pm.getStatus().state !== 'idle') return
-    if (loginPreparation.revision === loginPreparation.configRevision()) return
-    try {
-        const accounts = loadAccounts()
-        if (accounts.length) loginPreparation.start(accounts)
-    } catch (error) {
-        log('WARN', '登录会话自动核验未启动，请检查配置后在面板重试。', error.message)
-    }
 }
 
 const startedAt = Date.now()
@@ -454,7 +440,7 @@ const requestHandler = async (req, res) => {
                     'GET /errors',
                     'GET /history',
                     'GET /accounts',
-                    ...(PREPARED_LOGIN
+                    ...(PANEL_LOGIN
                         ? ['POST /login/prepare', 'GET /login/challenge', 'POST /login/challenge/:id']
                         : []),
                     'GET /sessions',
@@ -543,7 +529,11 @@ const requestHandler = async (req, res) => {
             const revision = loginPreparation?.configRevision()
             if (loginPreparation) {
                 for (const account of accounts) {
-                    account.login = { ...loginPreparation.status(account.index, revision), unified: true }
+                    account.login = {
+                        ...loginPreparation.status(account.index, revision),
+                        unified: true,
+                        automatic: true
+                    }
                 }
             }
             return sendJson(res, 200, { accounts, count: accounts.length })
@@ -702,7 +692,6 @@ const requestHandler = async (req, res) => {
                         'info',
                         `config.json patched with ${result.addedKeys.length} missing key(s) via API /config/sync.`
                     )
-                    refreshLoginPreparation()
                 }
                 return sendJson(res, 200, { ...result, appliesOnNextRun: true })
             } catch (err) {
@@ -756,7 +745,7 @@ const requestHandler = async (req, res) => {
             const body = await readJsonObject(req)
             const restart = pathname === '/restart'
             if (loginPreparation && (body.args != null || body.env != null)) {
-                return sendJson(res, 400, { error: '登录准备模式使用已核验的运行配置。', code: 'BAD_REQUEST' })
+                return sendJson(res, 400, { error: '面板运行使用服务端配置。', code: 'BAD_REQUEST' })
             }
             if (body.env != null && !ALLOW_ENV_OVERRIDES) {
                 return sendJson(res, 403, {
@@ -828,7 +817,6 @@ const requestHandler = async (req, res) => {
             try {
                 const written = writeConfigAtomic(projectRoot, result.value ?? candidate)
                 pm.note('info', `config.json updated via API (${method}); applies on the next run.`)
-                refreshLoginPreparation()
                 return sendJson(res, 200, { ok: true, path: written, via: result.via, appliesOnNextRun: true })
             } catch (err) {
                 return sendJson(res, 500, {
@@ -975,7 +963,6 @@ server.listen(PORT, HOST, () => {
         version: pkgVersion,
         auth: Boolean(TOKEN)
     }
-    refreshLoginPreparation()
     process.stdout.write(`__API_READY__ ${JSON.stringify(ready)}\n`)
 })
 

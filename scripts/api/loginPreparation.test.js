@@ -88,7 +88,7 @@ test('checks three accounts concurrently and accepts the ready subset despite an
     }
     assert.equal(selectRunAccounts({}, preparation, accountEnv([2, 5, 8, 11])).skippedAccounts, undefined)
     revision = 'new'
-    assert.throws(() => selectRunAccounts({}, preparation, accountEnv([2, 5, 8, 11])), { code: 'LOGIN_NOT_READY' })
+    assert.equal(selectRunAccounts({}, preparation, accountEnv([2, 5, 8, 11])).includedAccounts.length, 4)
 })
 
 test('starts five ready accounts and reports the skipped account using its original slot', () => {
@@ -103,8 +103,8 @@ test('starts five ready accounts and reports the skipped account using its origi
         selection.includedAccounts.map(account => account.index),
         [1, 2, 4, 5, 6]
     )
-    assert.deepEqual(selection.skippedAccounts, [{ index: 3, state: 'needsLogin', reason: '需要登录' }])
-    assert.match(selection.skippedAccountsNote, /ACCOUNT_3：需要登录/)
+    assert.deepEqual(selection.skippedAccounts, [{ index: 3, state: 'needsLogin', reason: '正在准备手动登录' }])
+    assert.match(selection.skippedAccountsNote, /ACCOUNT_3：正在准备手动登录/)
     assert.equal(selection.env.ACCOUNT_3_EMAIL, sourceEnv.ACCOUNT_4_EMAIL)
     assert.equal(selection.env.ACCOUNT_5_EMAIL, sourceEnv.ACCOUNT_6_EMAIL)
     assert.equal(selection.env.ACCOUNT_5_GEO_LOCALE, 'auto')
@@ -146,7 +146,7 @@ test('classifies network errors without sending a saved session to AI login', as
     assert.deepEqual(preparation.status(2).network, { http: 'failed' })
     assert.equal(preparation.status(2).state, 'blocked')
     assert.equal(preparation.status(2).hasStoredSession, true)
-    assert.throws(() => selectRunAccounts({}, preparation, accountEnv([2])), { code: 'LOGIN_NOT_READY' })
+    assert.equal(selectRunAccounts({}, preparation, accountEnv([2])).includedAccounts.length, 1)
 })
 
 test('explicit re-login opens only the selected platform even with an existing session', async () => {
