@@ -2183,7 +2183,7 @@ Docker 的 API 模式在启动任务前检查登录准备状态。批量启动�
 | `GET /login/challenge/:id/stream` | 手动登录画面和微软登录请求状态。使用 SSE 发送 `frame`、`network`、`unavailable` 和 `ended` 事件。 |
 | `GET /accounts` | 查看各账号的 `login.state`，以及可用的 `login.platform`、`login.reason`、`login.network` 和 `login.appAuthorized`。 |
 
-网页已就绪的账号可单独发起 App 授权。向 `POST /login/prepare` 提交 `{"accountIndex":1,"platform":"app"}`，在面板中完成微软确认后点击「验证授权」。服务会另开浏览器核验移动会话，确认 App 和网页的会员身份一致后保存。取消或超时可从账号卡片重新发起。App 状态在授权验证和实际运行时更新，缺省表示待验证。
+支持统一登录的账号返回 `login.unified: true`。向 `POST /login/prepare` 提交 `{"accountIndex":1,"platform":"unified"}`，面板按需接续移动端、Bing、App 和桌面端登录。每个步骤有独立挑战 ID。面板在 `canVerify` 为真时发起一次 `{"action":"verify","unified":true}`，随后继续轮询至账号准备完成。需要手动确认时可在同一个弹窗中操作。网页就绪后可用 `platform: "app"` 单独恢复 App 授权。服务另开浏览器核验移动会话，确认 App 和网页的会员身份一致后保存。App 状态在授权验证和实际运行时更新，缺省表示待验证。
 
 挑战操作的 JSON 请求体如下。坐标基于 `view` 返回的 PNG 原始尺寸。验证码由已有 AI 流程取得，使用 `text` 在微软当前输入框中填入。每次只处理一个登录窗口。某账号需要分别登录移动端和桌面端时，会产生两个挑战。
 

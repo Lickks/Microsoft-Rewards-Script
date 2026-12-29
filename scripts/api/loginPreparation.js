@@ -178,11 +178,11 @@ export class LoginPreparation {
             try {
                 await bot.verifyLoginHttp(account.runtime)
             } catch {
-                if (requestedPlatform === 'app' && account.wasReady) {
+                if (['app', 'unified'].includes(requestedPlatform) && account.wasReady) {
                     this.accounts.set(index, {
                         state: 'ready',
                         appAuthorized: account.appAuthorized,
-                        reason: 'App 授权暂时无法连接微软，请稍后重试。'
+                        reason: '暂时无法连接微软，请稍后重试。'
                     })
                     return
                 }
@@ -194,10 +194,12 @@ export class LoginPreparation {
                 })
                 return
             }
+            const unified = requestedPlatform === 'unified'
+            const explicit = requestedPlatform && !unified
             const platforms = bot.needsDesktopLogin() ? ['mobile', 'desktop'] : ['mobile']
-            const missing = requestedPlatform ? [requestedPlatform] : []
-            for (const platform of requestedPlatform ? [] : platforms) {
-                if (!savedPlatforms.has(platform)) {
+            const missing = explicit ? [requestedPlatform] : []
+            for (const platform of explicit ? [] : platforms) {
+                if ((unified && platform === 'mobile') || !savedPlatforms.has(platform)) {
                     missing.push(platform)
                     continue
                 }
@@ -243,7 +245,6 @@ export class LoginPreparation {
             hasRewardsSession,
             verifyRewardsDashboardIdentity
         } = require('../../dist/browser/auth/PreparedSession.js')
-        const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform === 'mobile'
         const page = await this.openBrowser(bot, account, mobile)
         const context = page.context()
@@ -259,7 +260,7 @@ export class LoginPreparation {
                     throw new Error('微软已响应，暂时无法确认会话。请稍后重新核验。')
                 }
             }
-            saveStorageState(bot.config.sessionPath, account.email, mobile, await context.storageState())
+            // Keep the approved mobile session intact during background readiness checks.
             return true
         } finally {
             await bot.browser.func.closeBrowser(context, account.email, false)
@@ -281,6 +282,7 @@ export class LoginPreparation {
                     }
                     const otherPlatformsReady =
                         !account.platform ||
+                        account.platform === 'unified' ||
                         account.wasReady ||
                         (account.platform === 'mobile' && !bot.needsDesktopLogin())
                     this.accounts.set(account.index, {
@@ -337,6 +339,7 @@ export class LoginPreparation {
         } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform !== 'desktop'
+        const unified = account.platform === 'unified' || !account.platform
         const status = this.accounts.get(account.index)
         this.accounts.set(account.index, {
             state: 'needsLogin',
@@ -344,19 +347,24 @@ export class LoginPreparation {
             hasStoredSession: status.hasStoredSession,
             network: { http: 'ok' }
         })
+        const needsApp = mobile && (bot.needsAppActivities() || bot.config.experimental.edgeBrowsing)
         let page = await this.openBrowser(bot, account, mobile, Boolean(account.platform && !status.hasStoredSession))
         let context = page.context()
         let bingStarted = false
+        let webReady = false
         let appAuthorized
         try {
             if (platform !== 'app' && account.platform && status.hasStoredSession) {
                 const identity = await verifyRewardsDashboardIdentity(page, bot.browser.react, account.email)
-                if (identity === 'match' && !(await hasBingRewardsData(page))) {
-                    bingStarted = true
-                } else {
+                if (identity === 'match') {
+                    webReady = await hasBingRewardsData(page)
+                    bingStarted = !webReady
+                }
+                if (!bingStarted && (!unified || identity === 'mismatch')) {
                     await bot.browser.func.closeBrowser(context, account.email, false)
                     page = await this.openBrowser(bot, account, mobile, true)
                     context = page.context()
+                    webReady = false
                 }
             }
             const viewport = page.viewportSize()
@@ -370,6 +378,10 @@ export class LoginPreparation {
                 if (account.platform) await context.addInitScript(repairObscuraLoginStyles)
             }
             if (platform === 'app') return await this.authorizeApp(bot, account, page)
+            if (webReady) {
+                if (needsApp) return await this.authorizeApp(bot, account, page)
+                return
+            }
             const openBing = async () => {
                 await page.goto(URLs.auth.bingSignIn, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {})
             }
@@ -424,13 +436,14 @@ export class LoginPreparation {
                             throw failure('LOGIN_CONFLICT', 'Bing 登录后未能确认 Rewards 邮箱，请用配置中的账号登录。')
                         }
                     }
-                    if (mobile && account.platform === 'mobile') {
+                    if (unified && needsApp && account.platform) return true
+                    if (needsApp && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
                     }
                     const storage = await context.storageState().catch(() => {
                         throw failure('LOGIN_CONFLICT', '无法读取已核验的登录会话，请重试。')
                     })
-                    if (isActive && !isActive()) return false
+                    if (!isActive() || this.revision !== this.configRevision()) return false
                     try {
                         saveStorageState(bot.config.sessionPath, account.email, mobile, storage)
                     } catch {
@@ -442,7 +455,21 @@ export class LoginPreparation {
                 }
             }
             this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
-            await this.waitForAI(context, account, platform, verify, Boolean(account.platform))
+            const reachedBing = () => {
+                const url = URL.parse(page.url())
+                return url?.protocol === 'https:' && LOGIN_HOSTS.has(url.hostname) && url.hostname.endsWith('bing.com')
+            }
+            const continueToApp = await this.waitForAI(
+                context,
+                account,
+                platform,
+                verify,
+                true,
+                unified ? reachedBing : null
+            )
+            if (needsApp && (account.platform === 'unified' || continueToApp)) {
+                return await this.authorizeApp(bot, account, page)
+            }
             return appAuthorized
         } finally {
             await bot.browser.func.closeBrowser(context, account.email, false)
@@ -475,12 +502,13 @@ export class LoginPreparation {
                 throw failure('LOGIN_CONFLICT', 'App 会话核验或保存失败，请重试。')
             }
         }
-        this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
-        await this.waitForAI(context, account, 'app', verify, true)
+        if (hasCallback()) return verify(() => true)
+        this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting', platform: 'app' })
+        await this.waitForAI(context, account, 'app', verify, true, hasCallback)
         return true
     }
 
-    waitForAI(context, account, platform, verify, live = false) {
+    waitForAI(context, account, platform, verify, live = false, ready = null) {
         return new Promise((resolve, reject) => {
             const expiresAt = Date.now() + CHALLENGE_TIMEOUT_MS
             const liveView = live
@@ -496,12 +524,12 @@ export class LoginPreparation {
                       `ACCOUNT_${account.index} ${platform}`
                   )
                 : null
-            const finish = error => {
+            const finish = (error, continueToApp = false) => {
                 clearTimeout(timer)
                 liveView?.close()
                 this.challenge = null
                 if (error) reject(error)
-                else resolve()
+                else resolve(continueToApp)
             }
             const timer = setTimeout(() => finish(new Error('登录等待超时，请重新打开。')), CHALLENGE_TIMEOUT_MS)
             this.challenge = {
@@ -512,6 +540,7 @@ export class LoginPreparation {
                 expiresAt,
                 context,
                 verify,
+                ready,
                 finish,
                 busy: false,
                 liveView
@@ -522,7 +551,14 @@ export class LoginPreparation {
     describe(challenge = this.challenge) {
         if (!challenge) return null
         const { id, accountIndex, email, platform, expiresAt } = challenge
-        return { id, accountIndex, email, platform, expiresAt }
+        return {
+            id,
+            accountIndex,
+            email,
+            platform,
+            expiresAt,
+            ...(challenge.ready && { canVerify: challenge.ready() })
+        }
     }
 
     getChallenge(id) {
@@ -569,7 +605,7 @@ export class LoginPreparation {
                     throw failure('LOGIN_CONFLICT', '尚未确认 Rewards 会话和账号身份，请检查登录页面。')
                 }
                 if (this.challenge !== challenge) throw failure('LOGIN_CONFLICT', '这次登录已过期。')
-                challenge.finish()
+                challenge.finish(null, command.unified === true && challenge.platform === 'mobile')
                 return { verified: true }
             }
             const { page, host } = currentPage(challenge.context)

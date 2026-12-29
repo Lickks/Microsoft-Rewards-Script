@@ -306,15 +306,19 @@ function renderAccountPanel(a, live) {
     const loginLabel = login
         ? [loginLabels[login.state], platform, appLogin, login.reason].filter(Boolean).join(' · ')
         : ''
-    const loginActions = { desktop: '桌面端登录', mobile: '移动端登录' }
-    if (login?.state === 'ready') loginActions.app = 'App 授权'
-    if (login?.state === 'waiting' && login.platform === 'app') loginActions.app = '继续授权'
+    const waiting = login?.state === 'waiting'
+    const loginActions = login?.unified
+        ? { unified: waiting ? '继续登录' : '登录' }
+        : { desktop: '桌面端登录', mobile: '移动端登录' }
+    if (login?.state === 'ready' && (!login.unified || login.appAuthorized === false)) loginActions.app = 'App 授权'
+    if (!login?.unified && waiting && login.platform === 'app') loginActions.app = '继续授权'
+    const loginBusy = ['queued', 'checking', 'needsLogin'].includes(login?.state)
     const loginButtons =
         login && a.configured && Number.isInteger(a.index)
             ? Object.entries(loginActions)
                   .map(
                       ([value, label]) =>
-                          `<button type="button" class="btn btn-small" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${!usable || running || (value !== 'app' && ['queued', 'checking', 'needsLogin', 'waiting'].includes(login.state)) ? 'disabled' : ''}>${label}</button>`
+                          `<button type="button" class="btn btn-small" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${!usable || running || loginBusy || (waiting && !login.unified && value !== 'app') ? 'disabled' : ''}>${label}</button>`
                   )
                   .join('')
             : ''

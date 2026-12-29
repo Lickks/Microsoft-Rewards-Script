@@ -14,6 +14,7 @@ const forwardedKeys = new Set([
     'End'
 ])
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const loginTitles = { unified: '登录', mobile: '移动端登录', desktop: '桌面端登录', app: 'App 授权' }
 const TEXT_BATCH_MS = 40
 const MAX_TEXT_LENGTH = 1024
 
@@ -59,8 +60,7 @@ function networkText({ host, state, status, error, elapsedMs }) {
 
 export async function openAccountLogin(account, platform, context) {
     const client = context.api.forServer(account.serverId)
-    const app = platform === 'app'
-    const label = platform === 'mobile' ? '移动端' : '桌面端'
+    const unified = platform === 'unified'
     const dialog = document.createElement('dialog')
     dialog.className = 'account-login-dialog'
     dialog.innerHTML = `
@@ -76,7 +76,8 @@ export async function openAccountLogin(account, platform, context) {
             <button type="button" class="btn btn-primary" data-verify disabled>验证登录</button>
             <button type="button" class="btn" data-cancel disabled>取消</button>
         </div>`
-    dialog.querySelector('h2').textContent = `${app ? 'App 授权' : label + '登录'} · ACCOUNT_${account.index}`
+    const title = dialog.querySelector('h2')
+    title.textContent = `${loginTitles[platform]} · ACCOUNT_${account.index}`
     const page = dialog.querySelector('[data-page]')
     const status = dialog.querySelector('[data-status]')
     const network = dialog.querySelector('[data-network]')
@@ -84,7 +85,6 @@ export async function openAccountLogin(account, platform, context) {
     const input = screen.querySelector('textarea')
     const image = screen.querySelector('img')
     const verify = dialog.querySelector('[data-verify]')
-    if (app) verify.textContent = '验证授权'
     const cancel = dialog.querySelector('[data-cancel]')
     let challenge
     let viewport
@@ -112,13 +112,16 @@ export async function openAccountLogin(account, platform, context) {
     }
 
     const connect = () => {
+        const app = challenge.platform === 'app'
+        title.textContent = `${loginTitles[challenge.platform]} · ACCOUNT_${account.index}`
+        verify.textContent = app ? '验证授权' : '验证登录'
         source = client.openLoginStream(challenge.id)
         source.addEventListener('frame', event => {
             const data = JSON.parse(event.data)
             connected = true
             viewport = data.viewport
             image.src = `data:image/jpeg;base64,${data.frame.image}`
-            page.textContent = app ? `${data.host} · 完成微软确认后，点击「验证授权」。` : data.host
+            page.textContent = data.host
             screen.hidden = false
             screen.inert = finishing
             verify.disabled = finishing
@@ -155,22 +158,87 @@ export async function openAccountLogin(account, platform, context) {
         cancel.disabled = true
         screen.inert = true
         try {
+            const app = challenge.platform === 'app'
             if (action === 'verify') setStatus(app ? '正在新窗口验证 App 授权能否复用…' : '正在验证登录…')
-            const result = await send({ action })
+            const result = await send({ action, ...(unified && { unified: true }) })
+            if (unified && result.verified) {
+                source?.close()
+                challenge = null
+                connected = false
+                screen.hidden = true
+                image.removeAttribute('src')
+                network.hidden = true
+                setStatus('')
+                page.textContent = '正在核验会话…'
+                await nextStep()
+                return
+            }
             dialog.close()
             context.invalidate()
             await context.refresh()
             if (result.verified)
-                context.toast(app ? 'App 已授权，新窗口验证通过。' : `${label}网页登录已确认`, 'success')
+                context.toast(app ? 'App 已授权，新窗口验证通过。' : `${loginTitles[platform]}已确认`, 'success')
         } catch (error) {
             if (action === 'cancel' && error.status === 409) dialog.close()
-            else setStatus(error.message)
+            else if (challenge) setStatus(error.message)
+            else showFailure(error)
         } finally {
             finishing = false
             verify.disabled = !connected
             cancel.disabled = false
             screen.inert = !connected
         }
+    }
+
+    const showFailure = error => {
+        page.textContent = error.message
+        cancel.textContent = '关闭'
+        context.invalidate()
+        void context.refresh().catch(() => {})
+    }
+
+    // A single window can return to Bing twice, once for Rewards and once for
+    // Bing itself. Try once per arrival and leave manual retry available.
+    const watchRedirect = async step => {
+        let attempted = false
+        while (dialog.open && challenge === step && Date.now() < step.expiresAt) {
+            await wait(1200)
+            if (!dialog.open || challenge !== step) return
+            if (finishing) continue
+            const state = await client.loginChallenge().catch(() => null)
+            if (!state) continue
+            if (state.challenge?.id !== step.id || challenge !== step) return
+            if (!state.challenge.canVerify) attempted = false
+            if (!state.challenge.canVerify || attempted || finishing) continue
+            attempted = true
+            await finish('verify')
+        }
+    }
+
+    const nextStep = async () => {
+        for (let attempt = 0; attempt < 150 && dialog.open; attempt++) {
+            const state = await client.loginChallenge()
+            const step = state.challenge
+            if (step?.accountIndex === account.index && (unified || step.platform === platform)) {
+                challenge = step
+                connect()
+                if (step.canVerify !== undefined) void watchRedirect(step)
+                return
+            }
+            if (!state.preparing || step) {
+                const login = (await client.accounts()).accounts?.find(a => a.index === account.index)?.login
+                if (unified && login?.state === 'ready' && !login.reason) {
+                    dialog.close()
+                    context.toast(login.appAuthorized ? '网页登录和 App 授权已验证' : '网页登录已验证', 'success')
+                    context.invalidate()
+                    await context.refresh()
+                    return
+                }
+                throw new Error(login?.reason || (step ? '另一个账号正在登录。' : '微软登录页未打开，请重试。'))
+            }
+            await wait(1000)
+        }
+        throw new Error('等待微软登录页超时，请稍后重试。')
     }
 
     dialog.addEventListener(
@@ -229,28 +297,11 @@ export async function openAccountLogin(account, platform, context) {
     document.body.append(dialog)
     dialog.showModal()
     try {
-        const resume = app && account.login?.state === 'waiting' && account.login.platform === 'app'
+        const resume = account.login?.state === 'waiting' && (unified || account.login.platform === platform)
         if (!resume) await client.prepareLogin({ accountIndex: account.index, platform })
-        for (let attempt = 0; attempt < 50; attempt++) {
-            const state = await client.loginChallenge()
-            if (state.challenge) {
-                if (state.challenge.accountIndex !== account.index || state.challenge.platform !== platform) {
-                    throw new Error('另一个账号正在登录。')
-                }
-                challenge = state.challenge
-                connect()
-                return
-            }
-            if (!state.preparing) {
-                const accountState = (await client.accounts()).accounts?.find(a => a.index === account.index)
-                throw new Error(accountState?.login?.reason || '微软登录页未打开，请重试。')
-            }
-            await wait(1000)
-        }
-        throw new Error('等待微软登录页超时，请稍后重试。')
+        await nextStep()
     } catch (error) {
-        page.textContent = error.message
-        cancel.textContent = '关闭'
+        showFailure(error)
     } finally {
         cancel.disabled = false
     }

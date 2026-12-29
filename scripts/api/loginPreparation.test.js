@@ -209,6 +209,62 @@ test('AI operations are tied to the current challenge and verification gates com
     await assert.rejects(preparation.interact(id, { action: 'text', text: 'stale' }), { code: 'LOGIN_CONFLICT' })
 })
 
+test('unified login reuses a verified desktop and checks only the selected account', async () => {
+    for (const desktopReady of [true, false]) {
+        const done = Promise.withResolvers()
+        const preparation = new LoginPreparation(
+            () => 'current',
+            undefined,
+            () => done.resolve()
+        )
+        preparation.revision = 'current'
+        const opened = []
+        preparation.checkStoredSession = async (_, account, platform) => {
+            assert.equal(account.index, 2)
+            assert.equal(platform, 'desktop')
+            return desktopReady
+        }
+        preparation.signIn = async (_, account, platform) => {
+            opened.push([account.index, platform])
+            return platform === 'mobile' ? true : undefined
+        }
+        await preparation.prepare(createBot, [{ ...accounts[0], platform: 'unified' }])
+        await done.promise
+        assert.deepEqual(
+            opened,
+            desktopReady
+                ? [[2, 'mobile']]
+                : [
+                      [2, 'mobile'],
+                      [2, 'desktop']
+                  ]
+        )
+        assert.equal(preparation.status(2).state, 'ready')
+        assert.equal(preparation.status(2).appAuthorized, true)
+        assert.equal(preparation.status(5).state, 'pending')
+    }
+})
+
+test('a pending mobile login can continue to App verification without exposing the redirect', async () => {
+    const preparation = new LoginPreparation(() => 'current')
+    let arrived = false
+    const done = preparation.waitForAI(
+        {},
+        accounts[0],
+        'mobile',
+        async () => arrived,
+        false,
+        () => arrived
+    )
+    const { id, canVerify } = preparation.describe()
+    assert.equal(canVerify, false)
+    arrived = true
+    assert.equal(preparation.describe().canVerify, true)
+    await preparation.interact(id, { action: 'verify', unified: true })
+    assert.equal(await done, true)
+    assert.equal(preparation.describe(), null)
+})
+
 test('a cancelled or expired App challenge preserves web readiness and subsequent authorization can succeed', async () => {
     const preparation = new LoginPreparation(() => 'current')
     preparation.revision = 'current'

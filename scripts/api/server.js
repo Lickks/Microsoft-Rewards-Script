@@ -542,7 +542,9 @@ const requestHandler = async (req, res) => {
             const accounts = mergeAccountStats(loadAccounts(), pm.getHistory().map(toHistoryRecord))
             const revision = loginPreparation?.configRevision()
             if (loginPreparation) {
-                for (const account of accounts) account.login = loginPreparation.status(account.index, revision)
+                for (const account of accounts) {
+                    account.login = { ...loginPreparation.status(account.index, revision), unified: true }
+                }
             }
             return sendJson(res, 200, { accounts, count: accounts.length })
         }
@@ -562,7 +564,7 @@ const requestHandler = async (req, res) => {
                 const { platform } = body
                 if (
                     platform !== undefined &&
-                    (!['mobile', 'desktop', 'app'].includes(platform) || includedAccounts.length !== 1)
+                    (!['unified', 'mobile', 'desktop', 'app'].includes(platform) || includedAccounts.length !== 1)
                 ) {
                     return sendJson(res, 400, { error: '请选择一个账号和一个登录端。' })
                 }

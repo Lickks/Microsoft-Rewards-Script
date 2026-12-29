@@ -732,6 +732,11 @@ export class MicrosoftRewardsBot {
         return workers.doPunchCards || workers.doVisualSearch || (workers.doDesktopSearch && !experimental.apiSearch)
     }
 
+    needsAppActivities(): boolean {
+        const { workers } = this.config
+        return workers.doDailyCheckIn || workers.doAppPromotions || workers.doReadToEarn
+    }
+
     async openLoginPage(account: Account, isMobile: boolean, fresh = false, candidate?: StorageState): Promise<Page> {
         this.accountLocale = resolveAccountLocale(
             account,
@@ -828,10 +833,7 @@ export class MicrosoftRewardsBot {
         const apiSearch = this.config.experimental.apiSearch
         const apiSearchOnBing = this.config.experimental.apiSearchOnBing
         const fullApi = apiSearch && (apiSearchOnBing || !this.config.activities.searchOnBing)
-        const needsAppActivities =
-            this.config.workers.doDailyCheckIn ||
-            this.config.workers.doAppPromotions ||
-            this.config.workers.doReadToEarn
+        const needsAppActivities = this.needsAppActivities()
         const needsAppAccessToken = this.config.experimental.edgeBrowsing || needsAppActivities
         const activityErrors: string[] = []
         const reportIncomplete = (reason: string) => activityErrors.push(reason)
