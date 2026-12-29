@@ -1,0 +1,212 @@
+--- a/crates/obscura-net/src/cookies.rs
++++ b/crates/obscura-net/src/cookies.rs
+@@ -29,9 +29,8 @@
+ }
+
++// Chrome distinguishes host-only and domain cookies at the same name and path.
++type CookieKey = (String, String, bool);
++
+ pub struct CookieJar {
+-    /// domain -> (name, path) -> entry. RFC 6265 §5.3 identifies a cookie by
+-    /// (name, domain, path); the outer map scopes by domain and the inner key
+-    /// carries name+path so same-name cookies on different paths coexist
+-    /// instead of clobbering each other.
+     cookies: RwLock<CookieStore>,
+ }
+@@ -39,6 +38,6 @@
+ #[derive(Clone)]
+ struct CookieStore {
+-    domains: HashMap<String, HashMap<(String, String), CookieEntry>>,
+-    order: Option<VecDeque<(u64, String, (String, String))>>,
++    domains: HashMap<String, HashMap<CookieKey, CookieEntry>>,
++    order: Option<VecDeque<(u64, String, CookieKey)>>,
+     next_expiry: u64,
+     next_order: u64,
+@@ -53,5 +52,5 @@
+
+ impl std::ops::Deref for CookieStore {
+-    type Target = HashMap<String, HashMap<(String, String), CookieEntry>>;
++    type Target = HashMap<String, HashMap<CookieKey, CookieEntry>>;
+     fn deref(&self) -> &Self::Target { &self.domains }
+ }
+@@ -101,5 +100,5 @@
+         cookies: &mut CookieStore,
+         domain: String,
+-        key: (String, String),
++        key: CookieKey,
+         mut entry: CookieEntry,
+     ) {
+@@ -286,5 +285,5 @@
+             if exp <= now {
+                 if let Some(domain_cookies) = cookies.domains.get_mut(&domain) {
+-                    let removed = domain_cookies.remove(&(name.clone(), path.clone())).is_some();
++                    let removed = domain_cookies.remove(&(name.clone(), path.clone(), host_only)).is_some();
+                     let empty = domain_cookies.is_empty();
+                     if empty { cookies.remove(&domain); }
+@@ -307,5 +306,5 @@
+             order: 0,
+         };
+-        Self::insert_cookie(&mut cookies, domain, (name, path), entry);
++        Self::insert_cookie(&mut cookies, domain, (name, path, host_only), entry);
+     }
+
+@@ -378,4 +377,12 @@
+
+     pub fn get_all_cookies(&self) -> Vec<CookieInfo> {
++        self.export_cookies(false)
++    }
++
++    pub fn cdp_cookies(&self) -> Vec<CookieInfo> {
++        self.export_cookies(true)
++    }
++
++    fn export_cookies(&self, cdp: bool) -> Vec<CookieInfo> {
+         let cookies = self.read_jar();
+         let now = std::time::SystemTime::now()
+@@ -392,5 +399,9 @@
+                     name: entry.name.clone(),
+                     value: entry.value.clone(),
+-                    domain: entry.domain.clone(),
++                    domain: if cdp && !entry.host_only {
++                        format!(".{}", entry.domain)
++                    } else {
++                        entry.domain.clone()
++                    },
+                     path: entry.path.clone(),
+                     secure: entry.secure,
+@@ -408,6 +419,5 @@
+     }
+
+-    /// Import CDP cookies while preserving whether each cookie was created
+-    /// from a URL (host-only) or an explicit Domain field (domain-scoped).
++    /// Preserve the scope supplied by the CDP decoder.
+     #[doc(hidden)]
+     pub fn set_cookies_from_cdp_with_scope(
+@@ -463,5 +473,5 @@
+             }) {
+                 if let Some(domain_cookies) = jar.domains.get_mut(&domain) {
+-                    let removed = domain_cookies.remove(&(cookie.name, cookie.path)).is_some();
++                    let removed = domain_cookies.remove(&(cookie.name, cookie.path, host_only)).is_some();
+                     let empty = domain_cookies.is_empty();
+                     if empty { jar.remove(&domain); }
+@@ -488,5 +498,5 @@
+                 order: 0,
+             };
+-            Self::insert_cookie(&mut jar, domain, (cookie.name, cookie.path), entry);
++            Self::insert_cookie(&mut jar, domain, (cookie.name, cookie.path, host_only), entry);
+         }
+     }
+@@ -634,5 +644,5 @@
+                     // RFC 6265 §5.3: a non-HTTP API (document.cookie) must not
+                     // delete an existing HttpOnly cookie.
+-                    let key = (name.clone(), path.clone());
++                    let key = (name.clone(), path.clone(), host_only);
+                     if domain_cookies.get(&key).is_some_and(|e| e.http_only) {
+                         return;
+@@ -663,10 +673,10 @@
+         // existing HttpOnly cookie set by the server.
+         if cookies.get(&domain)
+-            .and_then(|domain_cookies| domain_cookies.get(&(name.clone(), path.clone())))
++            .and_then(|domain_cookies| domain_cookies.get(&(name.clone(), path.clone(), host_only)))
+             .is_some_and(|e| e.http_only)
+         {
+             return;
+         }
+-        Self::insert_cookie(&mut cookies, domain, (name, path), entry);
++        Self::insert_cookie(&mut cookies, domain, (name, path, host_only), entry);
+     }
+
+@@ -685,15 +695,25 @@
+
+     pub fn delete_cookies_filtered(&self, name: &str, domain: &str, path: Option<&str>) {
++        self.delete_matching(name, domain, path, None);
++    }
++
++    pub fn delete_cdp_cookies(&self, name: &str, domain: &str, path: Option<&str>) {
++        let host_only = (!domain.is_empty()).then(|| !domain.starts_with('.'));
++        self.delete_matching(name, domain, path, host_only);
++    }
++
++    fn delete_matching(&self, name: &str, domain: &str, path: Option<&str>, host_only: Option<bool>) {
+         let mut cookies = self.write_jar();
+-        let matches_path = |entry_path: &str| match path {
+-            Some(p) => entry_path == p,
+-            None => true,
++        let keep = |_: &CookieKey, entry: &mut CookieEntry| {
++            entry.name != name
++                || path.is_some_and(|p| p != entry.path)
++                || host_only.is_some_and(|scope| scope != entry.host_only)
+         };
+         if domain.is_empty() {
+             for domain_cookies in cookies.values_mut() {
+-                domain_cookies.retain(|_k, e| !(e.name == name && matches_path(&e.path)));
++                domain_cookies.retain(keep);
+             }
+         } else if let Some(domain_cookies) = cookies.get_mut(canonical_domain(domain).as_str()) {
+-            domain_cookies.retain(|_k, e| !(e.name == name && matches_path(&e.path)));
++            domain_cookies.retain(keep);
+         }
+         cookies.retain(|_, domain_cookies| !domain_cookies.is_empty());
+@@ -961,5 +981,5 @@
+ /// is preferable to adding another index to every request hot path.
+ fn secure_cookie_conflicts(
+-    cookies: &HashMap<String, HashMap<(String, String), CookieEntry>>,
++    cookies: &HashMap<String, HashMap<CookieKey, CookieEntry>>,
+     name: &str,
+     domain: &str,
+@@ -1143,5 +1163,5 @@
+             let mut store = jar.write_jar();
+             store.domains.get_mut("host32.example.test").unwrap()
+-                .get_mut(&("key99".into(), "/".into())).unwrap().expires = Some(1);
++                .get_mut(&("key99".into(), "/".into(), true)).unwrap().expires = Some(1);
+             store.next_expiry = 1;
+         }
+--- a/crates/obscura-cdp/src/cookie_params.rs
++++ b/crates/obscura-cdp/src/cookie_params.rs
+@@ -63,5 +63,6 @@
+             expires,
+         },
+-        host_only: explicit_domain.is_none(),
++        // CDP storage snapshots encode domain scope with a leading dot.
++        host_only: !explicit_domain.is_some_and(|domain| domain.starts_with('.')),
+     })
+ }
+--- a/crates/obscura-cdp/src/domains/network.rs
++++ b/crates/obscura-cdp/src/domains/network.rs
+@@ -64,5 +64,5 @@
+         }
+         "getCookies" | "getAllCookies" => {
+-            let cookies = cookie_jar_for(ctx, session_id).get_all_cookies();
++            let cookies = cookie_jar_for(ctx, session_id).cdp_cookies();
+             let cdp_cookies: Vec<Value> = cookies.iter().map(cookie_info_to_cdp_json).collect();
+             Ok(json!({ "cookies": cdp_cookies }))
+@@ -88,5 +88,5 @@
+         "deleteCookies" => {
+             if let Some(filter) = parse_delete_cookies_params(params) {
+-                cookie_jar_for(ctx, session_id).delete_cookies_filtered(
++                cookie_jar_for(ctx, session_id).delete_cdp_cookies(
+                     &filter.name,
+                     &filter.domain,
+@@ -203,5 +203,5 @@
+         ctx.default_context
+             .cookie_jar
+-            .set_cookies_from_cdp(vec![sample_cookie("sid")]);
++            .set_cookies_from_cdp_with_scope([(sample_cookie("sid"), true)]);
+         let params = json!({ "name": "sid", "domain": "example.com" });
+         handle("deleteCookies", &params, &mut ctx, &None)
+--- a/crates/obscura-cdp/src/domains/storage.rs
++++ b/crates/obscura-cdp/src/domains/storage.rs
+@@ -30,5 +30,5 @@
+     match method {
+         "getCookies" => {
+-            let cookies = cookie_jar_for(ctx, params, session_id)?.get_all_cookies();
++            let cookies = cookie_jar_for(ctx, params, session_id)?.cdp_cookies();
+             let cdp_cookies: Vec<Value> = cookies.iter().map(cookie_info_to_cdp_json).collect();
+             Ok(json!({ "cookies": cdp_cookies }))
+@@ -51,5 +51,5 @@
+         "deleteCookies" => {
+             if let Some(filter) = parse_delete_cookies_params(params) {
+-                cookie_jar_for(ctx, params, session_id)?.delete_cookies_filtered(
++                cookie_jar_for(ctx, params, session_id)?.delete_cdp_cookies(
+                     &filter.name,
+                     &filter.domain,

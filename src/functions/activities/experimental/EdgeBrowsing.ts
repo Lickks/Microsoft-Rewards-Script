@@ -1,5 +1,6 @@
 import type { Cookie } from 'patchright'
 
+import { cookiesForUrl } from '../../../browser/Cookies'
 import { URLs } from '../../../constants/urls'
 import type { ParsedOffer, StreakState } from '../../../browser/ReactFunc'
 import type { AppDashboardData, Promotion } from '../../../interface/AppDashBoardData'
@@ -717,32 +718,11 @@ export class EdgeBrowsing extends BaseActivity {
     }
 
     private getPlatformCookieHeader(): { header: string; names: string[] } {
-        const target = new URL(URLs.platform.activities)
         const allowedNames = new Set(['MUID', 'MC1'])
-        const now = Date.now() / 1000
         const cookiesByName = new Map<string, Cookie>()
-
-        const validCookies = this.bot.cookies.mobile
-            .filter(cookie => {
-                if (!allowedNames.has(cookie.name)) return false
-                if (cookie.expires !== -1 && cookie.expires <= now) return false
-                if (cookie.secure && target.protocol !== 'https:') return false
-
-                const domain = cookie.domain.replace(/^\./, '').toLowerCase()
-                if (target.hostname !== domain && !target.hostname.endsWith(`.${domain}`)) return false
-
-                const cookiePath = cookie.path || '/'
-                if (!target.pathname.startsWith(cookiePath)) return false
-                if (
-                    target.pathname.length > cookiePath.length &&
-                    !cookiePath.endsWith('/') &&
-                    target.pathname.charAt(cookiePath.length) !== '/'
-                )
-                    return false
-
-                return true
-            })
-            .sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0) || b.domain.length - a.domain.length)
+        const validCookies = cookiesForUrl(this.bot.cookies.mobile, URLs.platform.activities)
+            .filter(cookie => allowedNames.has(cookie.name))
+            .sort((a, b) => b.path.length - a.path.length || b.domain.length - a.domain.length)
 
         for (const cookie of validCookies) {
             if (!cookiesByName.has(cookie.name)) cookiesByName.set(cookie.name, cookie)

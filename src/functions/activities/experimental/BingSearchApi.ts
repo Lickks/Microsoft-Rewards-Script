@@ -1,5 +1,7 @@
 import { randomBytes } from 'crypto'
 
+import type { Cookie } from 'patchright'
+import { cookiesForUrl, mergeResponseCookies } from '../../../browser/Cookies'
 import { URLs } from '../../../constants/urls'
 import type { MicrosoftRewardsBot } from '../../../index'
 
@@ -20,16 +22,10 @@ interface ParsedReport {
 }
 
 export class BingSearchApi {
-    private readonly cookieJar = new Map<string, string>()
+    private cookieJar: Cookie[]
 
     constructor(private readonly bot: MicrosoftRewardsBot) {
-        const cookies = bot.isMobile ? bot.cookies.mobile : bot.cookies.desktop
-        for (const cookie of cookies) {
-            const domain = cookie.domain.replace(/^\./, '')
-            if (domain === 'bing.com' || domain.endsWith('.bing.com')) {
-                this.cookieJar.set(cookie.name, cookie.value)
-            }
-        }
+        this.cookieJar = [...(bot.isMobile ? bot.cookies.mobile : bot.cookies.desktop)]
     }
 
     public async report(query: string, options?: { cvid?: string; cg?: string }): Promise<BingSearchReport> {
@@ -44,7 +40,7 @@ export class BingSearchApi {
             method: 'GET',
             headers: {
                 ...headers,
-                Cookie: this.cookieHeader(),
+                Cookie: this.cookieHeader(searchUrl),
                 Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'Sec-Fetch-Dest': 'document',
                 'Sec-Fetch-Mode': 'navigate',
@@ -53,7 +49,7 @@ export class BingSearchApi {
                 'Upgrade-Insecure-Requests': '1'
             }
         })
-        this.mergeCookies(searchResponse.headers?.['set-cookie'] as string[] | string | undefined)
+        this.mergeCookies(searchUrl, searchResponse.headers?.['set-cookie'] as string[] | string | undefined)
 
         const ig = this.readIg(searchResponse.data)
         if (!ig) {
@@ -71,12 +67,13 @@ export class BingSearchApi {
         })
         if (options?.cg) params.set('cg', options.cg)
 
+        const reportUrl = `${URLs.bing.origin}/rewardsapp/reportActivity?${params.toString()}`
         const reportResponse = await this.bot.http.request({
-            url: `${URLs.bing.origin}/rewardsapp/reportActivity?${params.toString()}`,
+            url: reportUrl,
             method: 'POST',
             headers: {
                 ...headers,
-                Cookie: this.cookieHeader(),
+                Cookie: this.cookieHeader(reportUrl),
                 Accept: '*/*',
                 'Content-Type': 'application/x-www-form-urlencoded',
                 Referer: searchUrl,
@@ -88,7 +85,7 @@ export class BingSearchApi {
             },
             data: `url=${encodeURIComponent(searchUrl)}&V=web`
         })
-        this.mergeCookies(reportResponse.headers?.['set-cookie'] as string[] | string | undefined)
+        this.mergeCookies(reportUrl, reportResponse.headers?.['set-cookie'] as string[] | string | undefined)
 
         const parsed = this.parseReport(reportResponse.data)
         const gained =
@@ -110,26 +107,14 @@ export class BingSearchApi {
         return (data.match(/\bIG:"([A-F0-9]{32})"/i) ?? data.match(/[?&]IG=([A-F0-9]{32})\b/i))?.[1] ?? null
     }
 
-    private mergeCookies(setCookie?: string[] | string): void {
-        if (!setCookie) return
-
-        for (const raw of Array.isArray(setCookie) ? setCookie : [setCookie]) {
-            const pair = raw.split(';', 1)[0] ?? ''
-            const separator = pair.indexOf('=')
-            if (separator <= 0) continue
-
-            const name = pair.slice(0, separator).trim()
-            const value = pair.slice(separator + 1).trim()
-            if (!name) continue
-
-            const expired = /expires=Thu,\s*01\s*Jan\s*1970/i.test(raw) || /\bmax-age=0\b/i.test(raw)
-            if (!value || expired) this.cookieJar.delete(name)
-            else this.cookieJar.set(name, value)
-        }
+    private mergeCookies(url: string, setCookie?: string[] | string): void {
+        if (setCookie) this.cookieJar = mergeResponseCookies(this.cookieJar, url, setCookie)
     }
 
-    private cookieHeader(): string {
-        return [...this.cookieJar.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+    private cookieHeader(url: string): string {
+        return cookiesForUrl(this.cookieJar, url)
+            .map(cookie => `${cookie.name}=${cookie.value}`)
+            .join('; ')
     }
 
     private parseReport(data: unknown): ParsedReport {

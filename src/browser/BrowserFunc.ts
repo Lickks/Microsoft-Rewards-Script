@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto'
+import { cookiesForUrl, mergeResponseCookies } from './Cookies'
 import { SearchProgress } from '../functions/activities/search/SearchProgress'
 import { resolveCheckInState } from '../functions/activities/app/CheckInState'
 import { READ_TO_EARN_OFFER_ID } from '../functions/activities/app/ReadToEarn'
@@ -776,7 +777,7 @@ export default class BrowserFunc {
 
     private getCachedCookies(explicitCookies?: Cookie[], targetUrl?: string): Cookie[] {
         const cookies = explicitCookies ?? (this.bot.isMobile ? this.bot.cookies.mobile : this.bot.cookies.desktop)
-        return targetUrl ? this.filterCookiesForUrl(cookies, targetUrl) : cookies
+        return targetUrl ? cookiesForUrl(cookies, targetUrl) : cookies
     }
 
     async checkpointActiveSession(source = 'SESSION-CHECKPOINT'): Promise<boolean> {
@@ -902,76 +903,12 @@ export default class BrowserFunc {
         }
     }
 
-    private filterCookiesForUrl(cookies: Cookie[], targetUrl: string): Cookie[] {
-        const url = new URL(targetUrl)
-        const host = url.hostname.toLowerCase()
-        const requestPath = url.pathname || '/'
-        const now = Date.now() / 1000
-
-        return cookies
-            .filter(cookie => {
-                if (cookie.expires !== -1 && cookie.expires <= now) return false
-                if (cookie.secure && url.protocol !== 'https:') return false
-
-                const domain = cookie.domain.replace(/^\./, '').toLowerCase()
-                if (host !== domain && !host.endsWith(`.${domain}`)) return false
-
-                const cookiePath = cookie.path || '/'
-                if (!requestPath.startsWith(cookiePath)) return false
-                if (
-                    requestPath.length > cookiePath.length &&
-                    !cookiePath.endsWith('/') &&
-                    requestPath.charAt(cookiePath.length) !== '/'
-                )
-                    return false
-
-                return true
-            })
-            .sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))
-    }
-
     private async applyResponseCookies(requestUrl: string, setCookieHeader?: string[] | string): Promise<void> {
         if (!setCookieHeader) return
 
-        const rawCookies = Array.isArray(setCookieHeader)
-            ? setCookieHeader
-            : this.splitCombinedSetCookieHeader(setCookieHeader)
-        if (!rawCookies.length) return
-
         const current = this.bot.isMobile ? this.bot.cookies.mobile : this.bot.cookies.desktop
-        const updated = [...current]
-        let changed = false
-
-        for (const raw of rawCookies) {
-            const parsed = this.parseSetCookie(raw, requestUrl)
-            if (!parsed) continue
-
-            const keyMatches = (cookie: Cookie) =>
-                cookie.name === parsed.cookie.name &&
-                cookie.domain === parsed.cookie.domain &&
-                cookie.path === parsed.cookie.path
-            const index = updated.findIndex(keyMatches)
-
-            if (parsed.remove) {
-                if (index >= 0) {
-                    updated.splice(index, 1)
-                    changed = true
-                }
-                continue
-            }
-
-            if (index >= 0) {
-                if (JSON.stringify(updated[index]) !== JSON.stringify(parsed.cookie)) {
-                    updated[index] = parsed.cookie
-                    changed = true
-                }
-            } else {
-                updated.push(parsed.cookie)
-                changed = true
-            }
-        }
-
-        if (!changed) return
+        const updated = mergeResponseCookies(current, requestUrl, setCookieHeader)
+        if (updated === current) return
 
         this.updateCookieCache(updated, 'COOKIE-SYNC')
 
@@ -986,74 +923,8 @@ export default class BrowserFunc {
         this.bot.logger.debug(
             this.bot.isMobile,
             'COOKIE-SYNC',
-            `已应用 ${rawCookies.length} 个响应 Cookie 并持久化更新后的会话`
+            '已应用响应 Cookie 并持久化更新后的会话'
         )
-    }
-
-    private parseSetCookie(raw: string, requestUrl: string): { cookie: Cookie; remove: boolean } | null {
-        const parts = raw.split(';').map(part => part.trim())
-        const first = parts.shift()
-        if (!first) return null
-
-        const equals = first.indexOf('=')
-        if (equals <= 0) return null
-
-        const request = new URL(requestUrl)
-        const name = first.slice(0, equals).trim()
-        const value = first.slice(equals + 1)
-        let domain = request.hostname
-        let cookiePath = this.defaultCookiePath(request.pathname)
-        let expires = -1
-        let secure = false
-        let httpOnly = false
-        let sameSite: Cookie['sameSite'] = 'Lax'
-        let remove = false
-
-        for (const attribute of parts) {
-            const separator = attribute.indexOf('=')
-            const attributeName = (separator < 0 ? attribute : attribute.slice(0, separator)).trim().toLowerCase()
-            const attributeValue = separator < 0 ? '' : attribute.slice(separator + 1).trim()
-
-            if (attributeName === 'domain' && attributeValue) domain = attributeValue.toLowerCase()
-            else if (attributeName === 'path' && attributeValue) cookiePath = attributeValue
-            else if (attributeName === 'secure') secure = true
-            else if (attributeName === 'httponly') httpOnly = true
-            else if (attributeName === 'expires' && attributeValue) {
-                const parsed = Date.parse(attributeValue)
-                if (Number.isFinite(parsed)) expires = parsed / 1000
-            } else if (attributeName === 'max-age' && attributeValue) {
-                const seconds = Number(attributeValue)
-                if (Number.isFinite(seconds)) {
-                    if (seconds <= 0) remove = true
-                    else expires = Date.now() / 1000 + seconds
-                }
-            } else if (attributeName === 'samesite') {
-                const normalized = attributeValue.toLowerCase()
-                if (normalized === 'strict') sameSite = 'Strict'
-                else if (normalized === 'none') sameSite = 'None'
-                else sameSite = 'Lax'
-            }
-        }
-
-        if (expires !== -1 && expires <= Date.now() / 1000) remove = true
-
-        return {
-            cookie: { name, value, domain, path: cookiePath, expires, httpOnly, secure, sameSite },
-            remove
-        }
-    }
-
-    private defaultCookiePath(pathname: string): string {
-        if (!pathname || !pathname.startsWith('/') || pathname === '/') return '/'
-        const lastSlash = pathname.lastIndexOf('/')
-        return lastSlash <= 0 ? '/' : pathname.slice(0, lastSlash)
-    }
-
-    private splitCombinedSetCookieHeader(header: string): string[] {
-        return header
-            .split(/,(?=\s*[^;,=\s]+=[^;,]*)/g)
-            .map(value => value.trim())
-            .filter(Boolean)
     }
 
     buildCookieHeader(cookies: Cookie[], allowedDomains?: string[]): string {

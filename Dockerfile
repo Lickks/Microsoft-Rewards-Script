@@ -23,8 +23,28 @@ RUN rm -rf node_modules \
     && npm ci --omit=dev --ignore-scripts \
     && npm cache clean --force
 
+# Build the CDP cookie fix against the same Obscura version on both architectures.
+FROM rust:1.92-slim-bookworm AS obscura-builder
+WORKDIR /build
+ARG TARGETARCH
+COPY scripts/docker/obscura-cookie-scope.patch /build/
+RUN set -eu; \
+    mkdir /bin-out; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+        amd64|arm64) ;; \
+        *) exit 0 ;; \
+    esac; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates patch make perl g++ pkg-config libssl-dev; \
+    curl -fsSL --retry 2 -o source.tar.gz https://codeload.github.com/h4ckf0r0day/obscura/tar.gz/refs/tags/v0.2.9; \
+    echo 'f822b65002a5633bffd06f9668440017867f36c59c215943b27f9bab4a365af4  source.tar.gz' | sha256sum -c -; \
+    tar -xzf source.tar.gz --strip-components=1; \
+    patch -p1 --fuzz=0 < obscura-cookie-scope.patch; \
+    cargo build --locked --release -p obscura-cli --bins --features render; \
+    install -m 755 target/release/obscura target/release/obscura-worker /bin-out/
+
 ###############################################################################
-# Stage 2: Runtime
+# Runtime
 ###############################################################################
 FROM node:24-slim AS runtime
 
@@ -96,19 +116,7 @@ RUN set -eux; \
     npx patchright install --with-deps --only-shell chromium; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
-ARG TARGETARCH
-RUN set -eu; \
-    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
-        amd64) arch=x86_64; checksum=c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25 ;; \
-        arm64) arch=aarch64; checksum=ef709abd0ebe8f1c777c8bf6b143420a9469a4982e3426f3eb626adcf029a527 ;; \
-        *) echo "Obscura is unavailable for this architecture; Chromium remains available."; exit 0 ;; \
-    esac; \
-    archive="$(mktemp)"; \
-    curl -fSL --retry 2 -o "$archive" "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/obscura-${arch}-linux.tar.gz"; \
-    printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -; \
-    tar -xzf "$archive" -C /usr/local/bin obscura obscura-worker; \
-    rm "$archive"; \
-    obscura --version
+COPY --from=obscura-builder /bin-out/ /usr/local/bin/
 
 # Copy config example into the image so entrypoint can use it as a fallback
 # when the user hasn't mounted their own config.json
