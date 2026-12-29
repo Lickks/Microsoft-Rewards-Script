@@ -5,6 +5,65 @@ require('ts-node/register/transpile-only')
 const { hasBingRewardsData, hasRewardsSession } = require('../../src/browser/auth/PreparedSession.ts')
 const { URLs } = require('../../src/constants/urls.ts')
 const ReactFunc = require('../../src/browser/ReactFunc.ts').default
+const { MobileAccessLogin } = require('../../src/browser/auth/methods/MobileAccessLogin.ts')
+const { MicrosoftRewardsBot } = require('../../src/index.ts')
+
+test('interactive App authorization requires the original state and the Microsoft callback', async () => {
+    let current
+    const page = {
+        goto: async url => {
+            current = url
+        },
+        url: () => current
+    }
+    const hasCallback = await new MobileAccessLogin({}, page).openInteractive('member@example.invalid')
+    assert.equal(hasCallback(), false)
+    const state = new URL(current).searchParams.get('state')
+    assert.ok(state)
+    current = URLs.auth.oauthRedirect + '?state=other&code=test'
+    assert.equal(hasCallback(), false)
+    current = 'https://example.invalid/oauth20_desktop.srf?state=' + state + '&code=test'
+    assert.equal(hasCallback(), false)
+    current = URLs.auth.oauthRedirect + '?state=' + state + '&error=access_denied'
+    assert.equal(hasCallback(), false)
+    current = URLs.auth.oauthRedirect + '?state=' + state + '&code=test'
+    assert.equal(hasCallback(), true)
+})
+
+test('App verification opens the candidate session separately and requires matching web and App members', async t => {
+    const bot = new MicrosoftRewardsBot({ browserChannel: 'obscura', clusters: 1 })
+    const account = { email: 'member@example.invalid', proxy: { url: '' } }
+    const candidate = { cookies: [], origins: [] }
+    const verified = { cookies: [], origins: [] }
+    const context = { storageState: t.mock.fn(async () => verified) }
+    const page = {
+        context: () => context,
+        goto: async url => ({
+            url: () => url,
+            ok: () => true,
+            text: async () => 'dashboard',
+            json: async () => ({
+                userInfo: member,
+                flyoutResult: { userStatus: { isRewardsUser: true, availablePoints: 0 } }
+            })
+        })
+    }
+    bot.openLoginPage = t.mock.fn(async () => page)
+    bot.browser.func.closeBrowser = t.mock.fn(async () => {})
+    bot.browser.react.rewardsDashboardIdentity = () => 'match'
+    bot.login.getAppAccessToken = async () => ''
+    await assert.rejects(bot.verifyAppSession(account, candidate), /暂时无法复用/)
+    bot.login.getAppAccessToken = async () => 'test'
+    bot.browser.func.getAppDashboardData = async () => ({ response: { profile: { ruid: 'other' } } })
+    await assert.rejects(bot.verifyAppSession(account, candidate), /同一会员/)
+    assert.equal(context.storageState.mock.callCount(), 0)
+    bot.browser.func.getAppDashboardData = async () => ({ response: { profile: member.profile } })
+    assert.equal(await bot.verifyAppSession(account, candidate), verified)
+    assert.equal(bot.accessToken, '')
+    assert.deepEqual(bot.openLoginPage.mock.calls[0].arguments, [account, true, false, candidate])
+    assert.equal(bot.browser.func.closeBrowser.mock.callCount(), 3)
+    assert.ok(bot.browser.func.closeBrowser.mock.calls.every(call => call.arguments[2] === false))
+})
 
 test('accepts only a signed-in Rewards member with the exact email in the account menu', () => {
     const react = new ReactFunc({ logger: { debug() {}, warn() {}, error() {} } })

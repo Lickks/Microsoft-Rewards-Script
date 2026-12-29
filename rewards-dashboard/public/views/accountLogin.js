@@ -59,6 +59,7 @@ function networkText({ host, state, status, error, elapsedMs }) {
 
 export async function openAccountLogin(account, platform, context) {
     const client = context.api.forServer(account.serverId)
+    const app = platform === 'app'
     const label = platform === 'mobile' ? '移动端' : '桌面端'
     const dialog = document.createElement('dialog')
     dialog.className = 'account-login-dialog'
@@ -75,7 +76,7 @@ export async function openAccountLogin(account, platform, context) {
             <button type="button" class="btn btn-primary" data-verify disabled>验证登录</button>
             <button type="button" class="btn" data-cancel disabled>取消</button>
         </div>`
-    dialog.querySelector('h2').textContent = `${label}登录 · ACCOUNT_${account.index}`
+    dialog.querySelector('h2').textContent = `${app ? 'App 授权' : label + '登录'} · ACCOUNT_${account.index}`
     const page = dialog.querySelector('[data-page]')
     const status = dialog.querySelector('[data-status]')
     const network = dialog.querySelector('[data-network]')
@@ -83,6 +84,7 @@ export async function openAccountLogin(account, platform, context) {
     const input = screen.querySelector('textarea')
     const image = screen.querySelector('img')
     const verify = dialog.querySelector('[data-verify]')
+    if (app) verify.textContent = '验证授权'
     const cancel = dialog.querySelector('[data-cancel]')
     let challenge
     let viewport
@@ -116,7 +118,7 @@ export async function openAccountLogin(account, platform, context) {
             connected = true
             viewport = data.viewport
             image.src = `data:image/jpeg;base64,${data.frame.image}`
-            page.textContent = data.host
+            page.textContent = app ? `${data.host} · 完成微软确认后，点击「验证授权」。` : data.host
             screen.hidden = false
             screen.inert = finishing
             verify.disabled = finishing
@@ -153,12 +155,13 @@ export async function openAccountLogin(account, platform, context) {
         cancel.disabled = true
         screen.inert = true
         try {
-            if (action === 'verify') setStatus('正在验证登录…')
+            if (action === 'verify') setStatus(app ? '正在新窗口验证 App 授权能否复用…' : '正在验证登录…')
             const result = await send({ action })
             dialog.close()
             context.invalidate()
             await context.refresh()
-            if (result.verified) context.toast(`${label}网页登录已确认`, 'success')
+            if (result.verified)
+                context.toast(app ? 'App 已授权，新窗口验证通过。' : `${label}网页登录已确认`, 'success')
         } catch (error) {
             if (action === 'cancel' && error.status === 409) dialog.close()
             else setStatus(error.message)
@@ -226,7 +229,8 @@ export async function openAccountLogin(account, platform, context) {
     document.body.append(dialog)
     dialog.showModal()
     try {
-        await client.prepareLogin({ accountIndex: account.index, platform })
+        const resume = app && account.login?.state === 'waiting' && account.login.platform === 'app'
+        if (!resume) await client.prepareLogin({ accountIndex: account.index, platform })
         for (let attempt = 0; attempt < 50; attempt++) {
             const state = await client.loginChallenge()
             if (state.challenge) {

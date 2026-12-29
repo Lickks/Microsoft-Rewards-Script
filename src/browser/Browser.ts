@@ -3,7 +3,7 @@ import { newInjectedContext } from 'fingerprint-injector'
 import { BrowserFingerprintWithHeaders, FingerprintGenerator } from 'fingerprint-generator'
 
 import type { MicrosoftRewardsBot } from '../index'
-import { loadSession, saveFingerprint } from '../util/SessionStore'
+import { loadSession, saveFingerprint, type StorageState } from '../util/SessionStore'
 import { fingerprintMatchesLocale } from '../util/Locale'
 import { formatBrowserProxyServer } from '../util/Proxy'
 import { UserAgentManager } from './UserAgent'
@@ -49,7 +49,7 @@ class Browser {
         this.userAgentManager = new UserAgentManager(bot)
     }
 
-    async createBrowser(account: Account, fresh = false): Promise<BrowserCreationResult> {
+    async createBrowser(account: Account, fresh = false, candidate?: StorageState): Promise<BrowserCreationResult> {
         const channel = this.bot.config.browserChannel ?? 'chromium'
         const useObscura = channel === 'obscura'
         const headless = fresh || useObscura || this.bot.config.headless
@@ -134,10 +134,12 @@ class Browser {
 
         try {
             const session = loadSession(this.bot.config.sessionPath, account.email, this.bot.isMobile)
-            const storageState = fresh ? undefined : session?.storageState
+            const storageState = fresh ? undefined : (candidate ?? session?.storageState)
 
             if (fresh) {
                 this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在打开手动登录会话')
+            } else if (candidate) {
+                this.bot.logger.info(this.bot.isMobile, 'SESSION', '正在独立核验新授权的移动会话')
             } else if (session && storageState) {
                 const ageMinutes = Math.max(0, Math.floor((Date.now() - session.updatedAt) / 60000))
                 this.bot.logger.info(
@@ -232,7 +234,7 @@ class Browser {
 
             context.setDefaultTimeout(this.bot.utils.stringToNumber(this.bot.config?.globalTimeout ?? 30000))
 
-            if (!fresh && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
+            if (!fresh && !candidate && shouldUseFingerprint && !reuseFingerprint && !useNativeFingerprint) {
                 saveFingerprint(this.bot.config.sessionPath, account.email, this.bot.isMobile, fingerprint)
             }
 

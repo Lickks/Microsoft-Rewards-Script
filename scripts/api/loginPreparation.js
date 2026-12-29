@@ -100,6 +100,13 @@ export class LoginPreparation {
         }
     }
 
+    recordAppLogin(email, authorized) {
+        const account = loadAccounts().find(item => item.email.toLowerCase() === email.toLowerCase())
+        if (!account) return
+        const status = this.status(account.index)
+        if (status.state === 'ready') status.appAuthorized = authorized
+    }
+
     start(accounts, platform) {
         if (platform && this.running) throw failure('LOGIN_CONFLICT', '请先完成当前登录。')
         if (this.checking) throw failure('LOGIN_CONFLICT', '正在核验账号，请等待本轮核验结束。')
@@ -125,6 +132,9 @@ export class LoginPreparation {
         }
         if (this.revision !== revision) this.accounts.clear()
         this.revision = revision
+        if (platform === 'app' && this.status(accounts[0].index, revision).state !== 'ready') {
+            throw failure('LOGIN_CONFLICT', '请先完成网页登录核验，再进行 App 授权。')
+        }
         const pending = []
         for (const account of accounts) {
             if (['needsLogin', 'waiting'].includes(this.status(account.index, revision).state)) continue
@@ -168,6 +178,14 @@ export class LoginPreparation {
             try {
                 await bot.verifyLoginHttp(account.runtime)
             } catch {
+                if (requestedPlatform === 'app' && account.wasReady) {
+                    this.accounts.set(index, {
+                        state: 'ready',
+                        appAuthorized: account.appAuthorized,
+                        reason: 'App 授权暂时无法连接微软，请稍后重试。'
+                    })
+                    return
+                }
                 this.accounts.set(index, {
                     state: 'blocked',
                     hasStoredSession,
@@ -192,7 +210,11 @@ export class LoginPreparation {
                 if (!(await this.checkStoredSession(bot, account, platform))) missing.push(platform)
             }
             if (!missing.length) {
-                this.accounts.set(index, { state: 'ready', network: { http: 'ok', browser: 'ok' } })
+                this.accounts.set(index, {
+                    state: 'ready',
+                    network: { http: 'ok', browser: 'ok' },
+                    appAuthorized: account.appAuthorized
+                })
                 return
             }
             this.accounts.set(index, {
@@ -314,7 +336,7 @@ export class LoginPreparation {
             verifyRewardsDashboardIdentity
         } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
-        const mobile = platform === 'mobile'
+        const mobile = platform !== 'desktop'
         const status = this.accounts.get(account.index)
         this.accounts.set(account.index, {
             state: 'needsLogin',
@@ -327,7 +349,7 @@ export class LoginPreparation {
         let bingStarted = false
         let appAuthorized
         try {
-            if (account.platform && status.hasStoredSession) {
+            if (platform !== 'app' && account.platform && status.hasStoredSession) {
                 const identity = await verifyRewardsDashboardIdentity(page, bot.browser.react, account.email)
                 if (identity === 'match' && !(await hasBingRewardsData(page))) {
                     bingStarted = true
@@ -347,6 +369,7 @@ export class LoginPreparation {
                 await context.addInitScript(repairObscuraLoginAnimation)
                 if (account.platform) await context.addInitScript(repairObscuraLoginStyles)
             }
+            if (platform === 'app') return await this.authorizeApp(bot, account, page)
             const openBing = async () => {
                 await page.goto(URLs.auth.bingSignIn, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {})
             }
@@ -426,6 +449,37 @@ export class LoginPreparation {
         }
     }
 
+    async authorizeApp(bot, account, page) {
+        const { MobileAccessLogin } = require('../../dist/browser/auth/methods/MobileAccessLogin.js')
+        const { AppSessionError } = require('../../dist/index.js')
+        const { saveStorageState } = require('../../dist/util/SessionStore.js')
+        const context = page.context()
+        const hasCallback = await new MobileAccessLogin(bot, page).openInteractive(account.email).catch(() => {
+            throw failure('LOGIN_CONFLICT', '微软 App 授权页打开失败，请重试。')
+        })
+        const verify = async isActive => {
+            if (!hasCallback()) {
+                throw failure('LOGIN_CONFLICT', '尚未收到本次授权回调，请在微软页面完成登录确认。')
+            }
+            try {
+                const candidate = await context.storageState()
+                const verified = await bot.verifyAppSession(account.runtime, candidate)
+                if (!isActive() || this.revision !== this.configRevision()) {
+                    throw failure('LOGIN_CONFLICT', '授权已过期或配置已变化，请重新授权。')
+                }
+                saveStorageState(bot.config.sessionPath, account.email, true, verified)
+                return true
+            } catch (error) {
+                if (error instanceof AppSessionError) throw failure('LOGIN_CONFLICT', error.message)
+                if (error?.code === 'LOGIN_CONFLICT') throw error
+                throw failure('LOGIN_CONFLICT', 'App 会话核验或保存失败，请重试。')
+            }
+        }
+        this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
+        await this.waitForAI(context, account, 'app', verify, true)
+        return true
+    }
+
     waitForAI(context, account, platform, verify, live = false) {
         return new Promise((resolve, reject) => {
             const expiresAt = Date.now() + CHALLENGE_TIMEOUT_MS
@@ -449,7 +503,7 @@ export class LoginPreparation {
                 if (error) reject(error)
                 else resolve()
             }
-            const timer = setTimeout(() => finish(new Error('AI 登录等待超时，请重新准备登录。')), CHALLENGE_TIMEOUT_MS)
+            const timer = setTimeout(() => finish(new Error('登录等待超时，请重新打开。')), CHALLENGE_TIMEOUT_MS)
             this.challenge = {
                 id: randomUUID(),
                 accountIndex: account.index,
@@ -498,7 +552,7 @@ export class LoginPreparation {
         challenge.busy = true
         try {
             if (command.action === 'cancel') {
-                challenge.finish(new Error('AI 已结束本次登录，请重新准备。'))
+                challenge.finish(new Error('已取消本次登录。'))
                 return { cancelled: true }
             }
             if (command.action === 'verify') {

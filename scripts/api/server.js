@@ -171,6 +171,7 @@ const pm = new ProcessManager({
 
 if (loginPreparation) {
     pm.on('sessionExpired', email => loginPreparation.invalidate(email))
+    pm.on('appLogin', ({ email, authorized }) => loginPreparation.recordAppLogin(email, authorized))
     pm.on('exit', refreshLoginPreparation)
 }
 
@@ -561,7 +562,7 @@ const requestHandler = async (req, res) => {
                 const { platform } = body
                 if (
                     platform !== undefined &&
-                    (!['mobile', 'desktop'].includes(platform) || includedAccounts.length !== 1)
+                    (!['mobile', 'desktop', 'app'].includes(platform) || includedAccounts.length !== 1)
                 ) {
                     return sendJson(res, 400, { error: '请选择一个账号和一个登录端。' })
                 }

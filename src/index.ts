@@ -14,7 +14,7 @@ import type { PageSnapshot } from './browser/ReactFunc'
 import { IpcLog, Logger, formatLocalTimestamp } from './logging/Logger'
 import Utils, { isBrowserClosedError } from './util/Utils'
 import { loadAccounts, loadConfig } from './util/Load'
-import { closeSessionStore, loadResolvedRegion, saveResolvedRegion } from './util/SessionStore'
+import { closeSessionStore, loadResolvedRegion, saveResolvedRegion, type StorageState } from './util/SessionStore'
 import { AccountPointHistory, readRunPointBalances } from './util/PointHistory'
 import { checkNodeVersion } from './util/Validator'
 import { normalizeCountry, resolveAccountLocale } from './util/Locale'
@@ -22,7 +22,11 @@ import type { AccountLocale } from './util/Locale'
 import { configureHumanize, shouldSkipRunToday, waitForQuietHours, markRunSucceeded } from './util/Humanize'
 
 import { URLs } from './constants/urls'
-import { PREPARED_SESSION_REQUIRED } from './browser/auth/PreparedSession'
+import {
+    getBingRewardsProfile,
+    PREPARED_SESSION_REQUIRED,
+    verifyRewardsDashboardIdentity
+} from './browser/auth/PreparedSession'
 import { Login } from './browser/auth/Login'
 import Activities from './functions/Activities'
 import { SearchManager } from './functions/activities/search/SearchManager'
@@ -59,6 +63,12 @@ interface AccountStats {
     error?: string
 }
 
+interface WorkerMessage {
+    __ipcLog?: IpcLog
+    __stats?: AccountStats[]
+    appLogin?: { email: string; authorized: boolean }
+}
+
 interface AccountRunResult {
     initialPoints: number
     collectedPoints: number
@@ -66,6 +76,8 @@ interface AccountRunResult {
     error?: string
     settlementError?: string
 }
+
+export class AppSessionError extends Error {}
 
 const executionContext = new AsyncLocalStorage<ExecutionContext>()
 const pointHistoryContext = new AsyncLocalStorage<AccountPointHistory>()
@@ -334,7 +346,8 @@ export class MicrosoftRewardsBot {
             const worker = cluster.fork()
             worker.send?.({ chunk, runStartTime })
 
-            worker.on('message', (msg: { __ipcLog?: IpcLog; __stats?: AccountStats[] }) => {
+            worker.on('message', (msg: WorkerMessage) => {
+                if (msg.appLogin && process.connected) process.send?.({ appLogin: msg.appLogin })
                 if ('sessionExpired' in msg && typeof msg.sessionExpired === 'string' && process.connected) {
                     process.send?.({ sessionExpired: msg.sessionExpired })
                 }
@@ -719,13 +732,13 @@ export class MicrosoftRewardsBot {
         return workers.doPunchCards || workers.doVisualSearch || (workers.doDesktopSearch && !experimental.apiSearch)
     }
 
-    async openLoginPage(account: Account, isMobile: boolean, fresh = false): Promise<Page> {
+    async openLoginPage(account: Account, isMobile: boolean, fresh = false, candidate?: StorageState): Promise<Page> {
         this.accountLocale = resolveAccountLocale(
             account,
             account.geoLocale === 'auto' ? loadResolvedRegion(this.config.sessionPath, account.email) : undefined
         )
         const { context } = await executionContext.run({ isMobile, account }, () =>
-            this.browserFactory.createBrowser(account, fresh)
+            this.browserFactory.createBrowser(account, fresh, candidate)
         )
         try {
             return await context.newPage()
@@ -740,6 +753,36 @@ export class MicrosoftRewardsBot {
         return executionContext.run({ isMobile: true, account }, async () =>
             Boolean(await this.login.getAppAccessToken(page, account.email))
         )
+    }
+
+    // A manual callback proves that the interactive page completed. Verify that
+    // the same member can use App activities after a browser restart before saving.
+    async verifyAppSession(account: Account, candidate: StorageState): Promise<StorageState> {
+        const page = await this.openLoginPage(account, true, false, candidate)
+        try {
+            const identity = await verifyRewardsDashboardIdentity(page, this.browser.react, account.email)
+            if (identity !== 'match') throw new AppSessionError('无法确认当前 Rewards 账号，请检查登录的邮箱。')
+            const web = await getBingRewardsProfile(page)
+            if (!web) throw new AppSessionError('未能确认 Bing 会员，请先完成移动端登录。')
+
+            this.http = new HttpClient(account.proxy, { 'Accept-Language': this.accountLocale.acceptLanguage }, true)
+            this.userData.geoLocale = this.accountLocale.country ?? 'US'
+            this.userData.langCode = this.accountLocale.language
+            return await executionContext.run({ isMobile: true, account }, async () => {
+                this.accessToken = await this.login.getAppAccessToken(page, account.email)
+                if (!this.accessToken) throw new AppSessionError('新窗口仍需微软登录确认，App 授权暂时无法复用。')
+                const app = (await this.browser.func.getAppDashboardData()).response?.profile
+                const matches =
+                    web.epuid && app?.attributes?.epuid
+                        ? web.epuid === app.attributes.epuid
+                        : web.ruid && web.ruid === app?.ruid
+                if (!matches) throw new AppSessionError('未能确认 App 和网页属于同一会员，请核对账号。')
+                return page.context().storageState()
+            })
+        } finally {
+            this.accessToken = ''
+            await this.browser.func.closeBrowser(page.context(), account.email, false)
+        }
     }
 
     async verifyLoginHttp(account: Account): Promise<void> {
@@ -854,6 +897,8 @@ export class MicrosoftRewardsBot {
                         )
                         this.accessToken = ''
                     }
+                    if (process.connected)
+                        process.send?.({ appLogin: { email: accountEmail, authorized: Boolean(this.accessToken) } })
                     if (!this.accessToken) reportIncomplete('移动端应用授权未完成')
                 }
 

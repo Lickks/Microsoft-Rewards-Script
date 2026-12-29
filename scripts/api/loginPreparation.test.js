@@ -209,6 +209,29 @@ test('AI operations are tied to the current challenge and verification gates com
     await assert.rejects(preparation.interact(id, { action: 'text', text: 'stale' }), { code: 'LOGIN_CONFLICT' })
 })
 
+test('a cancelled or expired App challenge preserves web readiness and subsequent authorization can succeed', async () => {
+    const preparation = new LoginPreparation(() => 'current')
+    preparation.revision = 'current'
+    const account = { ...accounts[0], platform: 'app', wasReady: true, appAuthorized: false }
+    for (const result of ['cancel', 'timeout', 'verify']) {
+        const done = Promise.withResolvers()
+        preparation.onIdle = () => done.resolve()
+        preparation.signIn = async (_bot, target, platform) => {
+            assert.equal(platform, 'app')
+            await preparation.waitForAI({}, target, platform, async () => true)
+            return true
+        }
+        await preparation.prepare(createBot, [account])
+        const { id } = preparation.describe()
+        if (result === 'timeout') preparation.getChallenge(id).finish(new Error('登录等待超时'))
+        else await preparation.interact(id, { action: result })
+        await done.promise
+        assert.equal(preparation.status(account.index).state, 'ready')
+        assert.equal(preparation.status(account.index).appAuthorized, result === 'verify')
+        assert.equal(preparation.describe(), null)
+    }
+})
+
 test('manual login pushes the latest frame without holding up clicks and reports sign-in request failures', async () => {
     const preparation = new LoginPreparation(() => 'current')
     const client = new EventEmitter()

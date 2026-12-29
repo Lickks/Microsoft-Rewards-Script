@@ -1,3 +1,4 @@
+/* global CSS, document, window */
 import * as U from '../util.js'
 import { openAccountLogin } from './accountLogin.js'
 import { combineAccounts, loadServers } from '../serverViews.js'
@@ -217,7 +218,7 @@ function kv(items) {
         .join('')}</dl>`
 }
 
-function detailGroups(a, protection) {
+function detailGroups(a) {
     const groups = []
 
     groups.push([
@@ -289,21 +290,31 @@ function renderAccountPanel(a, live) {
         queued: login?.hasStoredSession ? '已有会话 · 等待核验' : '等待核验',
         checking: login?.hasStoredSession ? '已有会话 · 核验中' : '正在核验',
         needsLogin: login?.hasStoredSession ? '需重新登录' : '需要登录',
-        waiting: '等待 AI 登录',
-        ready: '已登录',
+        waiting: login?.platform === 'app' ? '等待 App 授权' : '等待登录',
+        ready: '网页已登录',
         blocked: '核验受阻'
     }
     const platform = login?.platform === 'mobile' ? '移动端' : login?.platform === 'desktop' ? '桌面端' : ''
-    const appLogin = login?.appAuthorized === undefined ? '' : login.appAuthorized ? '移动应用已授权' : '移动应用未授权'
+    const appLogin =
+        login?.state === 'ready'
+            ? login.appAuthorized === undefined
+                ? 'App 待验证'
+                : login.appAuthorized
+                  ? 'App 已授权'
+                  : 'App 需授权'
+            : ''
     const loginLabel = login
         ? [loginLabels[login.state], platform, appLogin, login.reason].filter(Boolean).join(' · ')
         : ''
+    const loginActions = { desktop: '桌面端登录', mobile: '移动端登录' }
+    if (login?.state === 'ready') loginActions.app = 'App 授权'
+    if (login?.state === 'waiting' && login.platform === 'app') loginActions.app = '继续授权'
     const loginButtons =
         login && a.configured && Number.isInteger(a.index)
-            ? ['desktop', 'mobile']
+            ? Object.entries(loginActions)
                   .map(
-                      value =>
-                          `<button type="button" class="btn btn-small" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${!usable || running || ['queued', 'checking', 'needsLogin', 'waiting'].includes(login.state) ? 'disabled' : ''}>${value === 'mobile' ? '移动端登录' : '桌面端登录'}</button>`
+                      ([value, label]) =>
+                          `<button type="button" class="btn btn-small" data-login-account="${U.escapeAttr(a.key)}" data-platform="${value}" ${!usable || running || (value !== 'app' && ['queued', 'checking', 'needsLogin', 'waiting'].includes(login.state)) ? 'disabled' : ''}>${label}</button>`
                   )
                   .join('')
             : ''
@@ -414,7 +425,7 @@ function renderAccountPanel(a, live) {
         <span class="acc-detail-actions">${selectCheckbox}${loginButtons}${runButton}</span>
       </div>
       <div class="panel-body account-detail-body" id="${detailsId}" ${isExpanded ? '' : 'hidden'}>
-        ${detailGroups(a, protection)}
+        ${detailGroups(a)}
       </div>
       <div class="account-secondary-row">
         <aside class="account-protection-rail" aria-label="连击保护">${protectionChip}</aside>
