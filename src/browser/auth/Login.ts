@@ -546,7 +546,8 @@ export class Login {
             case 'SIGN_IN_METHOD_PICKER': {
                 const options = await this.getSignInMethodOptions(page)
                 // 微软的账号选择页和登录方式页共用 tile，前者包含姓名和邮箱。
-                if (options.some(({ label }) => /使用其他[帐账帳][户戶号號]|use another account/i.test(label))) {
+                const accountPicker = /使用其他[帐账帳][户戶号號]|use another account|sign in with a different account/i
+                if (options.some(({ label }) => accountPicker.test(label))) {
                     throw new AccountSelectionRequired(
                         '微软要求选择账号。请到「账号」页点「重新登录」，选择对应账号后再运行。'
                     )
@@ -953,7 +954,14 @@ export class Login {
 
             this.bot.logger.warn(this.bot.isMobile, 'LOGIN-BING', '无法验证Bing会话，继续执行')
         } catch (error) {
-            if (error instanceof AccountSelectionRequired) throw error
+            if (error instanceof AccountSelectionRequired) {
+                this.bot.logger.warn(
+                    this.bot.isMobile,
+                    'LOGIN-BING',
+                    'Bing 需要手动选择账号，验证未完成，继续 Rewards 流程'
+                )
+                return
+            }
             this.bot.logger.warn(
                 this.bot.isMobile,
                 'LOGIN-BING',

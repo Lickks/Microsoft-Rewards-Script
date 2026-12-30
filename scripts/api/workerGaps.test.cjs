@@ -596,7 +596,7 @@ test('a missing mobile search perk is checked again before desktop searches', as
     )
 })
 
-test('Microsoft account picker requests manual selection in both Rewards and Bing', async t => {
+test('Microsoft account picker blocks Rewards login but only warns during Bing verification', async t => {
     const { Login } = require('../../src/browser/auth/Login.ts')
     const { bot } = createFlowBot(t, 'browser')
     const login = new Login(bot)
@@ -609,9 +609,18 @@ test('Microsoft account picker requests manual selection in both Rewards and Bin
     ]
     login.getSignInMethodOptions = async () => options
     const logMethods = t.mock.method(login, 'logAvailableSignInMethods')
-    await assert.rejects(login.handleState('SIGN_IN_METHOD_PICKER', page, account), /选择账号.*重新登录/)
-    options[1].label = 'Use another account'
-    await assert.rejects(login.verifyBingSession(page, account), /选择账号.*重新登录/)
+    for (const label of [options[1].label, 'Use another account', 'Sign in with a different account']) {
+        options[1].label = label
+        await assert.rejects(login.handleState('SIGN_IN_METHOD_PICKER', page, account), /选择账号.*重新登录/)
+        await login.verifyBingSession(page, account)
+    }
+    assert.equal(bot.logger.warn.mock.callCount(), 3)
+    for (const {
+        arguments: [, tag, message]
+    } of bot.logger.warn.mock.calls) {
+        assert.equal(tag, 'LOGIN-BING')
+        assert.match(message, /选择账号.*验证未完成/)
+    }
     assert.equal(logMethods.mock.callCount(), 0)
 
     options[1].label = '使用其他方式登录'
