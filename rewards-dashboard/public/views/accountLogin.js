@@ -81,7 +81,7 @@ function networkText({ host, state, status, error, elapsedMs }) {
 
 export async function openAccountLogin(account, platform, context) {
     const client = context.api.forServer(account.serverId)
-    const unified = platform === 'unified'
+    const multiStep = platform === 'unified' || platform === 'app'
     const dialog = document.createElement('dialog')
     dialog.className = 'account-login-dialog'
     dialog.innerHTML = `
@@ -181,8 +181,8 @@ export async function openAccountLogin(account, platform, context) {
         try {
             const app = challenge.platform === 'app'
             if (action === 'verify') setStatus(app ? '正在新窗口验证 App 授权能否复用…' : '正在验证登录…')
-            const result = await send({ action, ...(unified && { unified: true }) })
-            if (unified && result.verified) {
+            const result = await send({ action, ...(multiStep && { unified: true }) })
+            if (multiStep && result.verified) {
                 source?.close()
                 challenge = null
                 connected = false
@@ -237,10 +237,10 @@ export async function openAccountLogin(account, platform, context) {
     }
 
     const nextStep = async () => {
-        for (let attempt = 0; attempt < 150 && dialog.open; attempt++) {
+        for (let attempt = 0; attempt < (multiStep ? 300 : 150) && dialog.open; attempt++) {
             const state = await client.loginChallenge()
             const step = state.challenge
-            if (step?.accountIndex === account.index && (unified || step.platform === platform)) {
+            if (step?.accountIndex === account.index && (multiStep || step.platform === platform)) {
                 challenge = step
                 connect()
                 if (step.canVerify !== undefined) void watchRedirect(step)
@@ -248,7 +248,12 @@ export async function openAccountLogin(account, platform, context) {
             }
             if (!state.preparing || step) {
                 const login = (await client.accounts()).accounts?.find(a => a.index === account.index)?.login
-                if (unified && login?.state === 'ready' && !login.reason) {
+                if (
+                    multiStep &&
+                    login?.state === 'ready' &&
+                    !login.reason &&
+                    (platform !== 'app' || login.appAuthorized)
+                ) {
                     dialog.close()
                     context.toast(login.appAuthorized ? '网页登录和 App 授权已验证' : '网页登录已验证', 'success')
                     context.invalidate()
@@ -317,8 +322,9 @@ export async function openAccountLogin(account, platform, context) {
 
     document.body.append(dialog)
     dialog.showModal()
+    if (platform === 'app') page.textContent = '正在核验网页登录并尝试自动授权…'
     try {
-        const resume = account.login?.state === 'waiting' && (unified || account.login.platform === platform)
+        const resume = account.login?.state === 'waiting' && (multiStep || account.login.platform === platform)
         if (!resume) await client.prepareLogin({ accountIndex: account.index, platform })
         await nextStep()
     } catch (error) {

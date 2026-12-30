@@ -55,3 +55,35 @@ test('login input stays within the API text limit and recovers from a failed req
     await Promise.all([failed, queue({ action: 'text', text: 'next' }), queue({ action: 'verify' })])
     assert.deepEqual(sent, [{ action: 'text', text: first }, { action: 'text', text: 'next' }, { action: 'verify' }])
 })
+
+test('standalone App authorization can finish without an interactive page', async t => {
+    const { openAccountLogin } = await import('../public/views/accountLogin.js')
+    const dialog = {
+        addEventListener() {},
+        querySelector() {
+            return this
+        },
+        showModal() {
+            this.open = true
+        },
+        close() {
+            this.open = false
+        }
+    }
+    const previous = globalThis.document
+    globalThis.document = { createElement: () => dialog, body: { append() {} } }
+    t.after(() => {
+        if (previous) globalThis.document = previous
+        else delete globalThis.document
+    })
+    const client = {
+        prepareLogin: t.mock.fn(),
+        loginChallenge: async () => ({ preparing: false, challenge: null }),
+        accounts: async () => ({ accounts: [{ index: 1, login: { state: 'ready', appAuthorized: true } }] })
+    }
+    const context = { api: { forServer: () => client }, invalidate() {}, refresh: async () => {}, toast: t.mock.fn() }
+    await openAccountLogin({ index: 1 }, 'app', context)
+    assert.deepEqual(client.prepareLogin.mock.calls[0].arguments, [{ accountIndex: 1, platform: 'app' }])
+    assert.equal(dialog.open, false)
+    assert.equal(context.toast.mock.calls[0].arguments[1], 'success')
+})

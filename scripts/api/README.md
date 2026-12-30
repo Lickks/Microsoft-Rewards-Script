@@ -2175,23 +2175,23 @@ starting a second unusable instance.
 
 面板转发登录准备和操作请求。桌面端和移动端的手动登录画面通过 HTTP 事件流推送。可在执行服务配置 `API_LOGIN_AGENT_TOKEN`，让 AI 用自己的 Bearer token 调用登录挑战接口。准备批次、面板画面和启动任务使用 `API_TOKEN`。
 
-| 请求 | 用途 |
-| --- | --- |
-| `POST /login/prepare` | 准备账号登录。请求体与 `/start` 的账号选择相同，支持 `accountIndex` 或 `excludedAccountIndexes`，空对象选择全部。 |
-| `GET /login/challenge` | 在 `preparing` 为真时轮询。出现 `challenge` 后读取 `id`、`accountIndex`、`email`、`platform` 与 `expiresAt`。 |
-| `POST /login/challenge/:id` | 对当前挑战执行下述操作。 |
-| `GET /login/challenge/:id/stream` | 手动登录画面和微软登录请求状态。使用 SSE 发送 `frame`、`network`、`unavailable` 和 `ended` 事件。 |
-| `GET /accounts` | 查看各账号的 `login.state`、本地会话状态 `login.sessionState`（`first`、`stored`、`expired`、`unknown`），以及可用的 `login.platform`、`login.reason`、`login.network` 和 `login.appAuthorized`。 |
+| 请求                              | 用途                                                                                                                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /login/prepare`             | 准备账号登录。请求体与 `/start` 的账号选择相同，支持 `accountIndex` 或 `excludedAccountIndexes`，空对象选择全部。                                                                                 |
+| `GET /login/challenge`            | 在 `preparing` 为真时轮询。出现 `challenge` 后读取 `id`、`accountIndex`、`email`、`platform` 与 `expiresAt`。                                                                                     |
+| `POST /login/challenge/:id`       | 对当前挑战执行下述操作。                                                                                                                                                                          |
+| `GET /login/challenge/:id/stream` | 手动登录画面和微软登录请求状态。使用 SSE 发送 `frame`、`network`、`unavailable` 和 `ended` 事件。                                                                                                 |
+| `GET /accounts`                   | 查看各账号的 `login.state`、本地会话状态 `login.sessionState`（`first`、`stored`、`expired`、`unknown`），以及可用的 `login.platform`、`login.reason`、`login.network` 和 `login.appAuthorized`。 |
 
-支持统一登录的账号返回 `login.unified: true`。向 `POST /login/prepare` 提交 `{"accountIndex":1,"platform":"unified"}`，面板按需接续移动端、Bing、App 和桌面端登录。每个步骤有独立挑战 ID。面板在 `canVerify` 为真时发起一次 `{"action":"verify","unified":true}`，随后继续轮询至账号准备完成。需要手动确认时可在同一个弹窗中操作。网页就绪后可用 `platform: "app"` 单独恢复 App 授权。服务另开浏览器核验移动会话，确认 App 和网页的会员身份一致后保存。App 状态在授权验证和实际运行时更新，缺省表示待验证。
+支持统一登录的账号返回 `login.unified: true`。向 `POST /login/prepare` 提交 `{"accountIndex":1,"platform":"unified"}`，面板按需接续移动端、Bing、App 和桌面端登录。每个步骤有独立挑战 ID。面板在 `canVerify` 为真时发起一次 `{"action":"verify","unified":true}`，随后继续轮询至账号准备完成。需要手动确认时可在同一个弹窗中操作。网页就绪后可用 `platform: "app"` 单独恢复 App 授权。统一登录和单独授权都先检查 Rewards 和 Bing，需要时先返回移动端登录挑战。服务优先自动授权，只有需要人工操作时才返回 App 挑战。没有挑战时应等到 `preparing` 为假，再检查 `login.appAuthorized`。服务另开浏览器核验移动会话，确认 App 和网页的会员身份一致后保存。App 状态在授权验证和实际运行时更新，缺省表示待验证。
 
 挑战操作的 JSON 请求体如下。坐标基于 `view` 返回的 PNG 原始尺寸。验证码由已有 AI 流程取得，使用 `text` 在微软当前输入框中填入。每次只处理一个登录窗口。某账号需要分别登录移动端和桌面端时，会产生两个挑战。
 
-| 请求体 | 用途 |
-| --- | --- |
-| `{"action":"view"}` | 获取当前页面的 `host`、`viewport` 和 Base64 PNG `image`。 |
-| `{"action":"click","x":120,"y":280}` | 点击页面坐标。 |
-| `{"action":"text","text":"<输入内容>"}` | 在已聚焦的页面输入框输入内容。 |
-| `{"action":"key","key":"Enter"}` | 发送按键。支持 Enter、Tab、Shift+Tab、Backspace、Escape、Control+a 和 ArrowDown。 |
-| `{"action":"verify"}` | 通过微软账号页和 Rewards 会员会话检查后保存。返回 409 时，继续检查登录页面。 |
-| `{"action":"cancel"}` | 结束该账号的当前登录尝试。 |
+| 请求体                                  | 用途                                                                              |
+| --------------------------------------- | --------------------------------------------------------------------------------- |
+| `{"action":"view"}`                     | 获取当前页面的 `host`、`viewport` 和 Base64 PNG `image`。                         |
+| `{"action":"click","x":120,"y":280}`    | 点击页面坐标。                                                                    |
+| `{"action":"text","text":"<输入内容>"}` | 在已聚焦的页面输入框输入内容。                                                    |
+| `{"action":"key","key":"Enter"}`        | 发送按键。支持 Enter、Tab、Shift+Tab、Backspace、Escape、Control+a 和 ArrowDown。 |
+| `{"action":"verify"}`                   | 通过微软账号页和 Rewards 会员会话检查后保存。返回 409 时，继续检查登录页面。      |
+| `{"action":"cancel"}`                   | 结束该账号的当前登录尝试。                                                        |

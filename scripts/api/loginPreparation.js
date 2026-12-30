@@ -371,7 +371,8 @@ export class LoginPreparation {
         } = require('../../dist/browser/auth/PreparedSession.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const mobile = platform !== 'desktop'
-        const unified = account.platform === 'unified' || !account.platform
+        const includeApp = platform === 'app' || account.platform === 'unified'
+        const unified = includeApp || !account.platform
         const status = this.accounts.get(account.index)
         this.accounts.set(account.index, {
             state: 'needsLogin',
@@ -379,7 +380,8 @@ export class LoginPreparation {
             hasStoredSession: status.hasStoredSession,
             network: { http: 'ok' }
         })
-        const needsApp = mobile && (bot.needsAppActivities() || bot.config.experimental.edgeBrowsing)
+        const needsApp =
+            platform === 'app' || (mobile && (bot.needsAppActivities() || bot.config.experimental.edgeBrowsing))
         const hasSession = account.savedPlatforms.has(mobile ? 'mobile' : 'desktop')
         let page = await this.openBrowser(bot, account, mobile, Boolean(account.platform && !hasSession))
         let context = page.context()
@@ -387,7 +389,7 @@ export class LoginPreparation {
         let webReady = false
         let appAuthorized
         try {
-            if (platform !== 'app' && account.platform && hasSession) {
+            if (account.platform && hasSession) {
                 const identity = await verifyRewardsDashboardIdentity(page, bot.browser.react, account.email)
                 if (identity === 'match') {
                     webReady = await hasBingRewardsData(page)
@@ -410,7 +412,6 @@ export class LoginPreparation {
                 await context.addInitScript(repairObscuraLoginAnimation)
                 if (account.platform) await context.addInitScript(repairObscuraLoginStyles)
             }
-            if (platform === 'app') return await this.authorizeApp(bot, account, page)
             if (webReady) {
                 if (needsApp) return await this.authorizeApp(bot, account, page)
                 return
@@ -471,7 +472,7 @@ export class LoginPreparation {
                     }
                     // Keep an existing login until its replacement passes the App check.
                     // For first login, save verified web access before opening App consent.
-                    if (unified && needsApp && account.platform && hasSession) return true
+                    if (includeApp && needsApp && hasSession) return true
                     if (needsApp && account.platform === 'mobile') {
                         appAuthorized = await bot.verifyMobileAppLogin(probe, account.runtime).catch(() => false)
                     }
@@ -489,7 +490,12 @@ export class LoginPreparation {
                     await probe.close().catch(() => {})
                 }
             }
-            this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting' })
+            const webPlatform = mobile ? 'mobile' : 'desktop'
+            this.accounts.set(account.index, {
+                ...this.accounts.get(account.index),
+                platform: webPlatform,
+                state: 'waiting'
+            })
             const reachedBing = () => {
                 const url = URL.parse(page.url())
                 return url?.protocol === 'https:' && LOGIN_HOSTS.has(url.hostname) && url.hostname.endsWith('bing.com')
@@ -497,12 +503,12 @@ export class LoginPreparation {
             const continueToApp = await this.waitForAI(
                 context,
                 account,
-                platform,
+                webPlatform,
                 verify,
                 true,
                 unified ? reachedBing : null
             )
-            if (needsApp && (account.platform === 'unified' || continueToApp)) {
+            if (needsApp && (includeApp || continueToApp)) {
                 return await this.authorizeApp(bot, account, page)
             }
             return appAuthorized
@@ -516,13 +522,7 @@ export class LoginPreparation {
         const { AppSessionError } = require('../../dist/index.js')
         const { saveStorageState } = require('../../dist/util/SessionStore.js')
         const context = page.context()
-        const hasCallback = await new MobileAccessLogin(bot, page).openInteractive(account.email).catch(() => {
-            throw failure('LOGIN_CONFLICT', '微软 App 授权页打开失败，请重试。')
-        })
-        const verify = async isActive => {
-            if (!hasCallback()) {
-                throw failure('LOGIN_CONFLICT', '尚未收到本次授权回调，请在微软页面完成登录确认。')
-            }
+        const verifySession = async isActive => {
             try {
                 const candidate = await context.storageState()
                 const verified = await bot.verifyAppSession(account.runtime, candidate)
@@ -536,6 +536,18 @@ export class LoginPreparation {
                 if (error?.code === 'LOGIN_CONFLICT') throw error
                 throw failure('LOGIN_CONFLICT', 'App 会话核验或保存失败，请重试。')
             }
+        }
+        this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'checking', platform: 'app' })
+        if (await bot.verifyMobileAppLogin(page, account.runtime)) return verifySession(() => true)
+
+        const hasCallback = await new MobileAccessLogin(bot, page).openInteractive(account.email).catch(() => {
+            throw failure('LOGIN_CONFLICT', '微软 App 授权页打开失败，请重试。')
+        })
+        const verify = async isActive => {
+            if (!hasCallback()) {
+                throw failure('LOGIN_CONFLICT', '尚未收到本次授权回调，请在微软页面完成登录确认。')
+            }
+            return verifySession(isActive)
         }
         if (hasCallback()) return verify(() => true)
         this.accounts.set(account.index, { ...this.accounts.get(account.index), state: 'waiting', platform: 'app' })

@@ -401,3 +401,87 @@ test('manual login pushes the latest frame without holding up clicks and reports
     assert.equal(context.listenerCount('request'), 0)
     assert.deepEqual(commands.at(-1), ['detach'])
 })
+
+test('App authorization checks web membership first and saves only a reusable session', async t => {
+    const { default: store } = await import('../../dist/util/SessionStore.js')
+    const save = t.mock.method(store, 'saveStorageState', () => {})
+    const member = { isRewardsUser: true, profile: { ruid: 'fixture' } }
+    const verified = { cookies: [], origins: [] }
+    for (const mode of ['app', 'unified', 'expired', 'manual', 'mismatch']) {
+        save.mock.resetCalls()
+        const preparation = new LoginPreparation(() => 'current')
+        preparation.revision = 'current'
+        const account = { ...accounts[0], platform: mode === 'unified' ? 'unified' : 'app' }
+        preparation.accounts.set(account.index, { state: 'ready' })
+        const steps = []
+        const context = { storageState: async () => ({}), newPage: async () => page }
+        let current
+        const page = {
+            viewportSize: () => null,
+            context: () => context,
+            close: async () => {},
+            url: () => current,
+            goto: async url => {
+                current = url
+                return {
+                    url: () => url,
+                    ok: () => true,
+                    text: async () => '',
+                    json: async () => {
+                        steps.push('bing')
+                        return { userInfo: member, flyoutResult: { userStatus: { ...member, availablePoints: 0 } } }
+                    }
+                }
+            }
+        }
+        const bot = {
+            config: { sessionPath: 'fixture' },
+            needsAppActivities: () => true,
+            openLoginPage: async () => page,
+            browser: {
+                react: {
+                    rewardsDashboardIdentity: () => {
+                        steps.push('rewards')
+                        return mode === 'expired' && steps.length === 1 ? 'unavailable' : 'match'
+                    }
+                },
+                func: { closeBrowser: async () => {} }
+            },
+            verifyMobileAppLogin: async () => {
+                steps.push('silent')
+                return mode !== 'manual'
+            },
+            verifyAppSession: async () => {
+                steps.push('restart')
+                if (mode === 'mismatch') throw new Error('wrong member')
+                return verified
+            }
+        }
+        preparation.navigateLogin = async () => {}
+        preparation.waitForAI = async (_, target, platform, verify) => {
+            steps.push(platform)
+            if (platform === 'app') {
+                await assert.rejects(
+                    verify(() => true),
+                    /尚未收到/
+                )
+                throw new Error('cancelled')
+            }
+            return verify(() => true)
+        }
+        const result = preparation.signIn(bot, account, mode === 'unified' ? 'mobile' : 'app')
+        const expected = mode === 'expired' ? ['rewards', 'mobile', 'rewards'] : ['rewards']
+        expected.push('bing', 'silent', mode === 'manual' ? 'app' : 'restart')
+        if (mode === 'manual' || mode === 'mismatch') {
+            await assert.rejects(result, mode === 'manual' ? /cancelled/ : /核验或保存失败/)
+            assert.equal(save.mock.callCount(), 0)
+        } else {
+            assert.equal(await result, true)
+            assert.deepEqual(
+                save.mock.calls.map(call => call.arguments),
+                [['fixture', account.email, true, verified]]
+            )
+        }
+        assert.deepEqual(steps, expected)
+    }
+})
