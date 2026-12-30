@@ -44,6 +44,8 @@ type SignInMethodOption = {
 
 type SignInMethodType = 'PASSWORD' | 'AUTHENTICATOR' | 'EMAIL' | 'PASSKEY' | 'TOTP' | 'UNKNOWN'
 
+class AccountSelectionRequired extends Error {}
+
 export class Login {
     emailLogin: EmailLogin
     passwordlessLogin: PasswordlessLogin
@@ -543,6 +545,12 @@ export class Login {
             // 其他登录方式 - 优先密码，其次Authenticator，最后交互式邮箱验证码
             case 'SIGN_IN_METHOD_PICKER': {
                 const options = await this.getSignInMethodOptions(page)
+                // 微软的账号选择页和登录方式页共用 tile，前者包含姓名和邮箱。
+                if (options.some(({ label }) => /使用其他[帐账帳][户戶号號]|use another account/i.test(label))) {
+                    throw new AccountSelectionRequired(
+                        '微软要求选择账号。请到「账号」页点「重新登录」，选择对应账号后再运行。'
+                    )
+                }
                 this.logAvailableSignInMethods(options)
 
                 const methods = options.map(option => ({ option, type: this.classifySignInMethod(option) }))
@@ -945,6 +953,7 @@ export class Login {
 
             this.bot.logger.warn(this.bot.isMobile, 'LOGIN-BING', '无法验证Bing会话，继续执行')
         } catch (error) {
+            if (error instanceof AccountSelectionRequired) throw error
             this.bot.logger.warn(
                 this.bot.isMobile,
                 'LOGIN-BING',

@@ -596,6 +596,28 @@ test('a missing mobile search perk is checked again before desktop searches', as
     )
 })
 
+test('Microsoft account picker requests manual selection in both Rewards and Bing', async t => {
+    const { Login } = require('../../src/browser/auth/Login.ts')
+    const { bot } = createFlowBot(t, 'browser')
+    const login = new Login(bot)
+    const page = { goto: async () => {}, url: () => 'https://login.live.com/', isClosed: () => false }
+    login.detectCurrentState = async () => 'SIGN_IN_METHOD_PICKER'
+    login.checkSelector = async () => false
+    const options = [
+        { label: 'Test user test@example.com 打开 Test user 的菜单', signature: '' },
+        { label: '使用其他帐户登录 使用其他帐户登录', signature: '' }
+    ]
+    login.getSignInMethodOptions = async () => options
+    const logMethods = t.mock.method(login, 'logAvailableSignInMethods')
+    await assert.rejects(login.handleState('SIGN_IN_METHOD_PICKER', page, account), /选择账号.*重新登录/)
+    options[1].label = 'Use another account'
+    await assert.rejects(login.verifyBingSession(page, account), /选择账号.*重新登录/)
+    assert.equal(logMethods.mock.callCount(), 0)
+
+    options[1].label = '使用其他方式登录'
+    assert.equal(await login.handleState('SIGN_IN_METHOD_PICKER', page, account), false)
+})
+
 test('Docker runs the full Rewards and Bing login before requesting App access on Obscura', async t => {
     const { Login } = require('../../src/browser/auth/Login.ts')
     const { URLs, REWARDS_BASE_URL } = require('../../src/constants/urls.ts')
