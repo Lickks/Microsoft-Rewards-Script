@@ -111,7 +111,8 @@ export function isRewardsPage(rawUrl) {
     try {
         const url = new URL(rawUrl)
         const pathname = url.pathname.replace(/\/+$/, '') || '/'
-        return url.protocol === 'https:' && url.hostname.toLowerCase() === REWARDS_HOST && !pathname.startsWith('/auth')
+        return url.protocol === 'https:' && url.hostname.toLowerCase() === REWARDS_HOST &&
+            !pathname.startsWith('/auth') && pathname !== '/welcome'
     } catch {
         return false
     }
@@ -376,12 +377,26 @@ export async function withManualBrowser({ account, config, dbPath, platform, fre
     }
 }
 
+export async function openRewardsLogin(page, platform) {
+    const inviteUrl = process.env.REWARDS_INVITE_URL?.trim()
+    if (platform === 'mobile' && inviteUrl) {
+        try {
+            const url = new URL(inviteUrl)
+            if (url.origin !== 'https://rewards.bing.com' || !/^\/welcome\/?$/.test(url.pathname) || url.username || url.password) {
+                throw new Error('Expected a Rewards welcome link')
+            }
+            await page.goto(url.href, { waitUntil: 'load', timeout: 15000 })
+        } catch (error) {
+            log('WARN', `Rewards invitation page failed to load, continuing to login: ${error.message}`)
+        }
+    }
+    await page.goto(REWARDS_LOGIN_URL, { waitUntil: 'domcontentloaded' })
+}
+
 export async function runPlatform(options, input = process.stdin) {
     const { platform, account, dbPath } = options
     await withManualBrowser(options, async ({ page, browser, save, fingerprint }) => {
-        await page.goto(REWARDS_LOGIN_URL, { waitUntil: 'domcontentloaded' }).catch(error => {
-            log('WARN', `Initial Rewards navigation did not finish cleanly: ${error.message}`)
-        })
+        await openRewardsLogin(page, platform)
 
         log('INFO', 'Complete the Microsoft sign-in manually in the browser window')
         await waitForStableRewardsPage(page, browser)

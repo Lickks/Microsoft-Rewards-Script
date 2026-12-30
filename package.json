@@ -11,6 +11,7 @@
         "pre-build": "npm i && rimraf dist && npx patchright install chromium",
         "install:browser": "npx patchright install chromium",
         "build": "rimraf dist && tsc && node ./scripts/main/copyAssets.js",
+        "prestart": "node ./scripts/main/waitForStart.js",
         "start": "node ./dist/index.js",
         "start:one": "node -r ts-node/register/transpile-only ./src/index.ts --single",
         "ts-start": "ts-node ./src/index.ts",
