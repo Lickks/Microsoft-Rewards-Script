@@ -114,22 +114,36 @@ async function connect(
     finished: () => boolean
 ): Promise<string | undefined> {
     for (let attempt = 0; ; attempt++) {
+        let waited = false
         try {
             const current = await network.current()
             if (finished()) return
             if (current !== name) {
                 log(`${current === null ? 'Wi-Fi 已断开' : '当前 Wi-Fi 与目标不符'}，正在连接 ${name}`, true)
-                await network.switchTo(name)
-                if (plan.waitSeconds) await sleep(plan.waitSeconds * 1000)
+                try {
+                    await network.switchTo(name)
+                } catch (error) {
+                    if (!plan.waitSeconds) throw error
+                    log(`切换命令报错：${describe(error)}`, true)
+                }
+                if (plan.waitSeconds) {
+                    log(`等待 ${plan.waitSeconds} 秒后检查 ${name} 是否已连接`)
+                    await sleep(plan.waitSeconds * 1000)
+                    waited = true
+                    if (finished()) return
+                }
             }
             await network.verify(name)
             return
         } catch (error) {
             if (finished()) return
             const reason = describe(error)
-            log(`${name} 第 ${attempt + 1} 次连接或检查失败：${reason}`, true)
+            log(`${name} 第 ${attempt + 1}/${plan.retries + 1} 次连接或检查失败：${reason}`, true)
             if (attempt >= plan.retries) return reason
-            await sleep(1000)
+            const delay = waited ? 1 : Math.max(1, plan.waitSeconds)
+            log(`${delay} 秒后重试，将先检查是否已连接 ${name}`, true)
+            await sleep(delay * 1000)
+            if (finished()) return
         }
     }
 }

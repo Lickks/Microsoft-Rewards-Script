@@ -41,6 +41,41 @@ function fakeNetwork(original = '原网络') {
     }
 }
 
+test('a delayed connection can succeed after a switch command error on the last attempt', async () => {
+    const net = fakeNetwork()
+    const start = performance.now()
+    net.switchTo = async name => {
+        if (name === env.WIFI_1_NAME) throw new Error('netsh failed')
+        net.name = name
+    }
+    const current = net.current.bind(net)
+    net.current = async () => {
+        if (performance.now() - start >= 900 && net.name === '原网络') net.name = env.WIFI_1_NAME
+        return current()
+    }
+    net.verify = async name => assert.equal(await net.current(), name)
+    const opts = plan({ WIFI_WAIT_SECONDS: '1', WIFI_RESTORE: 'false' })
+    opts.groups = opts.groups.slice(0, 1)
+    const { results } = await runWifiGroups(opts, net, async () => true, noop)
+    assert.equal(results.filter(r => r.success).length, 3)
+})
+
+test('temporary interface errors wait before retrying and never reconnect an already connected network', async () => {
+    const net = fakeNetwork(env.WIFI_1_NAME)
+    let checks = 0
+    net.current = async () => {
+        if (++checks === 1) throw new Error('interface busy')
+        return net.name
+    }
+    const opts = plan({ WIFI_WAIT_SECONDS: '2', WIFI_RETRY: '1', WIFI_RESTORE: 'false' })
+    opts.groups = opts.groups.slice(0, 1)
+    const start = performance.now()
+    const { results } = await runWifiGroups(opts, net, async () => true, noop)
+    assert.ok(performance.now() - start >= 1900)
+    assert.deepEqual(net.switches, [])
+    assert.equal(results.filter(r => r.success).length, 3)
+})
+
 test('disabled mode ignores group configuration', () => {
     assert.equal(parseWifiPlan(accounts, 3, { WIFI_1_NAME: 'x' }), null)
     assert.equal(plan({ WIFI_ENABLED: 'false', WIFI_1_ACCOUNTS: ',' }), null)
